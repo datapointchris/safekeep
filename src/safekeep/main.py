@@ -125,7 +125,7 @@ class InWorkflowOrder(TyperGroup):
                 if flag in movable:
                     width = 2 if word in valued else 1
                     retry = shlex.join(['safekeep', *args[:at], *rest[i : i + width], args[at], *rest[:i], *rest[i + width :]])
-                    ctx.fail(f'No such option: {flag} after the command. It belongs to safekeep itself, so it goes before:\n{retry}')
+                    ctx.fail(f'No such option: {flag} after the command.\nIt belongs to safekeep itself, so it goes before:\n{retry}')
         return super().parse_args(ctx, args)
 
 
@@ -635,7 +635,7 @@ def restore(
     )
     if to is None:
         rehearse = restore_command(request, config_path)
-        ctx.fail(f'Missing --to: the root to restore into. --to / puts files back where they were.\nRehearse this one first: {rehearse}')
+        ctx.fail(f'Missing --to: the root to restore into.\n--to / puts files back where they were. Rehearse this one first:\n{rehearse}')
     do_restore(config, config_path, request)
 
 

@@ -352,7 +352,8 @@ def config_names():
 def print_first_config_route():
     """How to get a first config, including the case of a machine that has only the backup drive."""
     print(f'  write one: {cyan("safekeep config init")}', file=sys.stderr)
-    print('  to read an existing backup drive, set its back_up_to to the directory holding the snapshots.', file=sys.stderr)
+    print('  to read an existing backup drive, set its back_up_to', file=sys.stderr)
+    print('  to the directory holding the snapshots.', file=sys.stderr)
     print('  a restore needs nothing else from the config', file=sys.stderr)
 
 
@@ -2506,7 +2507,7 @@ def do_restore(config, config_path, request: RestoreRequest):
         defaults = changed - recorded
         parts = [f'{recorded} as the snapshot recorded them'] if recorded else []
         parts += [f'{defaults} at the default {DEFAULT_FILE_MODE:04o} or {DEFAULT_DIR_MODE:04o}'] if defaults > 0 else []
-        detail = f' ({", ".join(parts)})' if parts else ''
+        detail = f':\n    {", ".join(parts)}' if parts else ''
         print(f'\n  {verb} modes on {bold(plural(changed, "path"))}{detail}')
 
     symlink_paths = ['/' + rel for rel in symlinks]
@@ -2909,9 +2910,10 @@ def do_backup(config, config_path, warnings, request: BackupRequest):
 
     elapsed = time.monotonic() - start_time
     elapsed_str = f'{elapsed:.0f}s' if elapsed < 60 else f'{elapsed / 60:.1f}m'
-    verb = yellow('would back up') if request.dry_run else green('backed up')
+    # Every file the snapshot holds, where each tally above counts only the files rsync wrote.
+    verb = yellow('would hold') if request.dry_run else green('holds')
     summary = f'{bold(plural(total_files, "file"))} ({bold(human_size(total_bytes))})'
-    print(f'\n{bold("safekeep:")} {verb} {summary} to {cyan(str(dest_base))} in {bold(elapsed_str)}')
+    print(f'\n{bold("safekeep:")} snapshot {cyan(str(dest_base))} {verb} {summary}, took {bold(elapsed_str)}')
     # Observed after the copy, because rsync exits 0 and names nothing when a link falls back to a copy.
     if not request.dry_run:
         print(f'  unchanged files: {link_verdict(manifest["linked_from"])}')

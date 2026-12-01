@@ -542,7 +542,7 @@ def test_with_several_configs_the_error_prints_the_command_again_naming_one(tmp_
     assert retried == ['-c', 'laptop', '--no-input', 'restore', '--tag', 'x', '-n']
 
     rehearsal = run_safekeep(*retried, env=home_env(home, COLUMNS='1000'))
-    assert 'Rehearse this one first: safekeep -c laptop --no-input restore --to' in rehearsal.stderr
+    assert 'safekeep -c laptop --no-input restore --to' in rehearsal.stderr
 
 
 def test_config_init_prints_commands_that_run_as_printed(tmp_path, source_tree):
@@ -1391,7 +1391,7 @@ def test_a_verbs_option_typed_before_the_verb_prints_the_command_with_it_after(t
 
     previewed = run_safekeep(*printed(retry))
     assert previewed.returncode == 0, previewed.stderr
-    assert 'would back up' in previewed.stdout
+    assert 'would hold' in previewed.stdout
 
 
 @pytest.mark.parametrize('typed', [['backup', '-n', 'run'], ['tags', '--from', 'SNAPSHOT', 'list'], ['snapshots', '--json', 'list']])
@@ -1912,8 +1912,9 @@ def test_restore_with_a_selection_and_no_to_prints_a_rehearsal_that_runs_as_prin
     result = run_safekeep('--config', str(config_path), 'restore', '--tag', 'docs', '-n', env=wide)
     assert result.returncode == 2
     assert 'Missing --to' in result.stderr
-    (line,) = [line for line in result.stderr.splitlines() if 'Rehearse this one first:' in line]
-    printed = shlex.split(line.split('Rehearse this one first:')[1].strip(' │'))
+    lines = result.stderr.splitlines()
+    (at,) = [i for i, line in enumerate(lines) if 'Rehearse this one first:' in line]
+    printed = shlex.split(lines[at + 1].strip(' │'))
     assert printed[0] == 'safekeep'
 
     rehearsed = run_safekeep(*printed[1:])
@@ -1986,7 +1987,7 @@ def test_restore_dry_run_reports_the_modes_it_would_set_not_zero(tmp_path, sourc
     are the three deviations the manifest records — the rest take the defaults."""
     restore, _ = backup_and_restore(tmp_path, source_tree, '--all', '--dry-run')
     assert restore.returncode == 0, restore.stderr
-    assert re.search(r'would set modes on \d+ paths \(3 as the snapshot recorded them, \d+ at the default 0644 or 0755\)', restore.stdout)
+    assert re.search(r'would set modes on \d+ paths:\n +3 as the snapshot recorded them, \d+ at the default 0644 or 0755\n', restore.stdout)
 
 
 def test_restore_by_tag_selects_only_the_groups_carrying_it(tmp_path, source_tree):
