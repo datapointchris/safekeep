@@ -18,6 +18,8 @@ from typing import Any
 import typer
 from pytermstyle import cyan
 from pytermstyle import red
+from typer.core import TyperArgument
+from typer.core import TyperCommand
 from typer.core import TyperGroup
 
 from safekeep import CONFIG_TEMPLATE
@@ -148,6 +150,19 @@ class Namespace(TyperGroup):
                 retries = '\n'.join(shlex.join(['safekeep', *before, verb, *args]) for verb in verbs)
                 ctx.fail(f'No such option: {flag}. It belongs to a verb, so it goes after one:\n{retries}')
         return super().parse_args(ctx, args)
+
+
+class NeedsItsArgument(TyperCommand):
+    """A verb that always needs its argument, though the parser lets it be absent.
+
+    Click would answer a missing argument with its own error. The verb answers it instead, with an
+    error listing what the argument could be, so the parser holds it as optional. The usage line
+    still shows it bare, because a run without it is a usage error.
+    """
+
+    def collect_usage_pieces(self, ctx: Any) -> list[str]:
+        needed = {f'[{param.metavar}]': param.metavar for param in self.params if isinstance(param, TyperArgument) and param.metavar}
+        return [needed.get(piece, piece) for piece in super().collect_usage_pieces(ctx)]
 
 
 app = typer.Typer(
@@ -369,6 +384,7 @@ def snapshots_list(ctx: typer.Context, as_json: JsonOption = False) -> None:
 
 @snapshots_app.command(
     'show',
+    cls=NeedsItsArgument,
     epilog=examples(
         ('safekeep snapshots show 2026-08-13', "that day's last run, for a date snapshots list shows"),
         ('safekeep snapshots show 2026-08-13T17-04-32', 'one run, by its full name'),
@@ -495,6 +511,7 @@ def tags_list(ctx: typer.Context, from_date: TagsFromOption = None, as_json: Jso
 
 @tags_app.command(
     'show',
+    cls=NeedsItsArgument,
     epilog=examples(
         ('safekeep tags show secrets', 'what restore --tag secrets would bring back, for a tag tags list shows'),
         ('safekeep tags show secrets --from 2026-07-01', 'the same, from an older snapshot'),
