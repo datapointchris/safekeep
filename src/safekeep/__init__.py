@@ -1369,10 +1369,13 @@ def tilde(source):
 def print_tag_sources(config_path, dest, snapshot_dir):
     """Name the two sides a tag listing is read from, since a tag can be on either alone."""
     config = f'config {cyan(config_handle(config_path))}'
+    # Two lines each, so the variable names stay on the first and the explanation fits 80 columns.
     if snapshot_dir is None:
-        print(f'  from {config}. No snapshots at {cyan(str(dest))} yet, so a restore by tag has nothing to read')
+        print(f'  from {config}. No snapshots at {cyan(str(dest))} yet,')
+        print('  so a restore by tag has nothing to read')
     else:
-        print(f"  from {config} and snapshot {cyan(snapshot_dir.name)}. A restore by tag reads the snapshot's tags")
+        print(f'  from {config} and snapshot {cyan(snapshot_dir.name)}')
+        print("  a restore by tag reads the snapshot's tags")
 
 
 def resolve_tag_index(config, config_path, from_date: str | None):
