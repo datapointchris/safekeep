@@ -749,7 +749,9 @@ def update(
         pyselfupdate.read_installation('safekeep')
     except pyselfupdate.NotInstalledError:
         version = tool_version()
-        print(f'{red("safekeep:")} not installed as a uv tool, so it cannot update itself', file=sys.stderr)
+        # pyselfupdate reads uv's receipt for a check as for an update, to learn where releases come from.
+        refused = 'check for an update' if check_only else 'update itself'
+        print(f'{red("safekeep:")} not installed as a uv tool, so it cannot {refused}', file=sys.stderr)
         if re.fullmatch(r'\d+\.\d+\.\d+', version):
             print(f'  install this release: {cyan(install_release_command(version))}', file=sys.stderr)
         print(f'  every way to install: {cyan(f"{REPOSITORY}#install")}', file=sys.stderr)
