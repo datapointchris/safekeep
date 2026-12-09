@@ -917,6 +917,7 @@ def test_backup_fails_fast_on_an_unwritable_destination(tmp_path, source_tree):
         assert result.returncode == 1
         assert 'not writable' in result.stderr
         assert str(dest) in plain(result.stderr)
+        assert printed_after('writable directory:', result.stderr) == ['-c', str(config_path), 'config', 'edit']
     finally:
         dest.chmod(0o755)
 

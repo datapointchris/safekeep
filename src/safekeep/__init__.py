@@ -2762,9 +2762,11 @@ def do_backup(config, config_path, warnings, request: BackupRequest):
 
     # Checked against the nearest directory that exists, so a dry run can answer without creating it.
     nearest = next(path for path in (dest, *dest.parents) if path.exists())
+    change_destination = f'  point back_up_to at a writable directory: {cyan(f"{safekeep_for(config_path)} config edit")}'
     if not os.access(nearest, os.W_OK):
         problem = 'is not writable' if nearest == dest else f'cannot be created, because {nearest} is not writable'
-        print(f'{red("safekeep:")} destination {yellow(str(dest))} {problem}', file=sys.stderr)
+        print(f'{red("safekeep:")} destination {yellow(str(dest))} (back_up_to) {problem}', file=sys.stderr)
+        print(change_destination, file=sys.stderr)
         sys.exit(1)
     if request.dry_run:
         if nearest != dest:
@@ -2773,7 +2775,8 @@ def do_backup(config, config_path, warnings, request: BackupRequest):
         try:
             dest.mkdir(parents=True, exist_ok=True)
         except OSError as e:
-            print(f'{red("safekeep:")} cannot create destination {yellow(str(dest))} — {e}', file=sys.stderr)
+            print(f'{red("safekeep:")} cannot create destination {yellow(str(dest))} (back_up_to) — {e}', file=sys.stderr)
+            print(change_destination, file=sys.stderr)
             sys.exit(1)
 
     snapshot_name = dt.datetime.now().strftime(SNAPSHOT_FORMAT)
