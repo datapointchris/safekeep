@@ -56,7 +56,9 @@ it opens fzf pickers instead. A selection that matches nothing exits 1.
   `-c` would read as a path relative to the working directory.
 - A printed restore is built by `restore_command`. It quotes each word alone, so a path under the
   home keeps an unquoted tilde.
-- A label comes before its command, so the command ends the line and copies whole.
+- A label comes before its command, so the command ends the line and copies whole. A command
+  that can outgrow the terminal, such as one `restore_command` builds, goes on its own line under
+  its label through `print_hint`. `wrapped` breaks the prose at the width the terminal reports.
 - Tests run what was printed. `printed`, `printed_after` and `printed_line_containing` parse a
   command out of the output, and the test executes it.
   `test_every_help_example_names_commands_and_flags_safekeep_has` runs every help example with

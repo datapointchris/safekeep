@@ -436,9 +436,17 @@ def printed(command):
 
 
 def printed_after(label, text):
-    """The command on the line where `label` precedes it."""
-    line = next(line for line in text.splitlines() if label in line)
-    return printed(line.split(label, 1)[1])
+    """The command after `label`: the rest of the line the label ends on, else the line below it.
+
+    Prose wraps at the terminal's width, so the label may run across lines.
+    """
+    lines = [line.strip() for line in text.splitlines()]
+    for end in range(len(lines)):
+        so_far = ' '.join(lines[: end + 1])
+        if label in so_far:
+            rest = so_far.split(label, 1)[1].strip()
+            return printed(rest or lines[end + 1])
+    raise AssertionError(f'{label!r} not printed in:\n{text}')
 
 
 def printed_line_containing(fragment, text):
@@ -2275,7 +2283,7 @@ def test_a_narrowed_snapshot_written_before_the_record_does_not_end_the_walk(tmp
     target = tmp_path / 'target'
     restored = run_safekeep('--config', str(config_path), 'restore', '--to', str(target), '--all')
     assert restored.returncode == 0, restored.stderr
-    assert 'snapshots from 2021-01-01 back were taken before safekeep recorded narrowing' in restored.stdout
+    assert 'snapshots from 2021-01-01 back' in restored.stdout
     rest = printed_after('the newest snapshot holding it:', restored.stdout)
     assert rest[rest.index('--from') + 1] == full
 

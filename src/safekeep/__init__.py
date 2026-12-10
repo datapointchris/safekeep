@@ -285,6 +285,40 @@ def plural(count, noun):
     return f'{count} {noun}' if count == 1 else f'{count} {noun}s'
 
 
+COLOR_CODE = re.compile(r'\x1b\[[0-9;]*m')
+
+
+def wrapped(text, indent='  ', hang=None):
+    """`text` broken at spaces to fit the terminal's width, its first line after `indent` and the rest after `hang`.
+
+    The width is the one the terminal reports, and 80 columns where none does. A line is measured
+    without its color codes, which take no columns.
+    """
+    width = shutil.get_terminal_size().columns
+    hang = indent if hang is None else hang
+    lines: list[str] = []
+    line = ''
+    for word in text.split(' '):
+        lead = hang if lines else indent
+        candidate = f'{line} {word}' if line else word
+        if line and len(COLOR_CODE.sub('', lead + candidate)) > width:
+            lines.append(lead + line)
+            line = word
+        else:
+            line = candidate
+    lines.append((hang if lines else indent) + line)
+    return '\n'.join(lines)
+
+
+def print_hint(prose, command, file=None):
+    """A hint's prose, wrapped to the terminal, and the command it offers on a line of its own.
+
+    The command is never broken, so it copies whole however narrow the terminal is.
+    """
+    print(wrapped(prose), file=file)
+    print(f'    {cyan(command)}', file=file)
+
+
 def print_json(value):
     """Emit a read's --json answer, the only thing it writes to stdout."""
     print(json.dumps(value, indent=2))
@@ -1479,15 +1513,18 @@ def show_tag(config, config_path, name: str, from_date: str | None, as_json: boo
     # Pinned with --from, so the command restores the snapshot sized here even after a newer run.
     by_tag = rehearsal_request(tags=[name])
     if selected:
-        print(f'\n  restore it: {cyan(restore_command(by_tag, config_path, from_snapshot=snapshot_dir.name))}')
+        print()
+        print_hint('restore it:', restore_command(by_tag, config_path, from_snapshot=snapshot_dir.name))
         return
     # A run narrowed by --tag or --source leaves this snapshot without sources an older one tags.
     other = newest_snapshot_selecting(dest, by_tag, besides=snapshot_dir.name)
     if other:
-        from_other = restore_command(by_tag, config_path, from_snapshot=other)
-        instead = f'restore by the tag from the newest snapshot that carries it: {cyan(from_other)}'
+        instead = (
+            'restore by the tag from the newest snapshot that carries it:',
+            restore_command(by_tag, config_path, from_snapshot=other),
+        )
     else:
-        instead = f'take a snapshot that tags them: {cyan(f"{safekeep_for(config_path)} backup run")}'
+        instead = ('take a snapshot that tags them:', f'{safekeep_for(config_path)} backup run')
     held = [row for row in rows if row['files'] is not None]
     if not held:
         print(f'\n  none of its sources are in {cyan(snapshot_dir.name)}')
@@ -1495,13 +1532,15 @@ def show_tag(config, config_path, name: str, from_date: str | None, as_json: boo
         holding = None if other else newest_snapshot_selecting(dest, by_path, besides=snapshot_dir.name)
         if holding:
             from_holding = restore_command(by_path, config_path, from_snapshot=holding)
-            instead = f'restore them by path from the newest snapshot that holds them, untagged: {cyan(from_holding)}'
-        print(f'  {instead}')
+            instead = ('restore them by path from the newest snapshot that holds them, untagged:', from_holding)
+        print_hint(*instead)
         return
     by_path = rehearsal_request(sources=[row['source'] for row in held])
-    print(f'\n  {cyan(snapshot_dir.name)} holds these sources without the tag, so a restore by {green(name)} selects nothing in it.')
-    print(f'  restore them by path: {cyan(restore_command(by_path, config_path, from_snapshot=snapshot_dir.name))}')
-    print(f'  or {instead}')
+    print()
+    print(wrapped(f'{cyan(snapshot_dir.name)} holds these sources without the tag, so a restore by {green(name)} selects nothing in it.'))
+    print_hint('restore them by path:', restore_command(by_path, config_path, from_snapshot=snapshot_dir.name))
+    prose, command = instead
+    print_hint(f'or {prose}', command)
 
 
 def restorable_snapshots(dest, date, config_path):
@@ -1673,7 +1712,8 @@ def show_files(config, config_path, missing: bool, from_date: str | None, as_jso
     if absent:
         first = absent[0]
         restore = f'{safekeep_for(config_path)} restore --to / --from {first["snapshot"]} --source {shell_path(first["path"])}'
-        print(f'\n  restore one: {cyan(restore)}')
+        print()
+        print_hint('restore one:', restore)
     if unreadable:
         report_unreadable(unreadable)
 
@@ -2354,19 +2394,20 @@ def explain_empty_selection(dest, manifest, date, request: RestoreRequest, confi
         compare = f'{safekeep_for(config_path)} tags list --from {date}'
         print(f'  no source in {cyan(date)} carries {yellow(", ".join(request.tag))}', file=sys.stderr)
         print(f'  tags in this snapshot: {green(", ".join(available)) if available else yellow("none")}', file=sys.stderr)
-        print(f'  a snapshot carries the tags its config had that day, compared with the config by: {cyan(compare)}', file=sys.stderr)
+        print_hint('a snapshot carries the tags its config had that day, compared with the config by:', compare, file=sys.stderr)
     if request.source:
         needles = yellow(', '.join(request.source))
         home_then, home_now = manifest.get('home'), str(Path.home())
-        print(f'  no source in {cyan(date)} matches {needles}, and it holds nothing at that path inside one:', file=sys.stderr)
+        print(wrapped(f'no source in {cyan(date)} matches {needles}, and it holds nothing at that path inside one:'), file=sys.stderr)
         for row in source_rows(groups):
             print(f'    {tilde(remap_home(row["source"], home_then, home_now))}', file=sys.stderr)
     if request.all and not groups:
         print(f'  {cyan(date)} records nothing at all', file=sys.stderr)
     other = newest_snapshot_selecting(dest, request, besides=date)
     if other is not None:
-        print(
-            f'  restore it from the newest snapshot that holds it: {cyan(restore_command(request, config_path, from_snapshot=other))}',
+        print_hint(
+            'restore it from the newest snapshot that holds it:',
+            restore_command(request, config_path, from_snapshot=other),
             file=sys.stderr,
         )
 
@@ -2423,7 +2464,7 @@ def do_restore(config, config_path, request: RestoreRequest):
         print(f'{red("safekeep:")} {unreadable_reason(dest, date, snapshot_dir, config_path)}', file=sys.stderr)
         if snapshot_dir is not None:
             rsync = f'rsync -av {shell_path(str(snapshot_dir))}/ {shell_path(request.to)}'
-            print(f'  copy it out with rsync, without the modes a manifest would restore: {cyan(rsync)}', file=sys.stderr)
+            print_hint('copy it out with rsync, without the modes a manifest would restore:', rsync, file=sys.stderr)
         sys.exit(1)
     # A --from naming a day resolves to the last run of it, so the rest of this reports the name
     # that was resolved rather than the one that was typed.
@@ -2566,8 +2607,10 @@ def print_restores_of_the_rest(dest, snapshot_dir, manifest, request: RestoreReq
     unrecorded = next((offer.unrecorded_from for offer in offers if offer.unrecorded_from), None)
     if unrecorded:
         print(
-            f'  {yellow("note:")} snapshots from {cyan(unrecorded)} back were taken before safekeep recorded narrowing, '
-            'so one below may offer a source the config has since dropped'
+            wrapped(
+                f'{yellow("note:")} snapshots from {cyan(unrecorded)} back were taken before safekeep recorded narrowing, '
+                'so one below may offer a source the config has since dropped'
+            )
         )
     # A file a newer snapshot just wrote is kept where an older one shares it. skip already keeps every existing file.
     keep_newer = request.on_conflict if request.on_conflict in (ConflictPolicy.SKIP, ConflictPolicy.NEWER) else ConflictPolicy.NEWER
@@ -2575,17 +2618,18 @@ def print_restores_of_the_rest(dest, snapshot_dir, manifest, request: RestoreReq
         if offer.apart:
             rest = replace(request, all=False, source=offer.apart, tag=[])
             them = 'it' if len(offer.apart) == 1 else 'them'
-            print(
-                f'  restore the {plural(len(offer.apart), "source")} it lacks from {cyan(offer.snapshot)}, '
-                f'the newest snapshot holding {them}: {cyan(restore_command(rest, config_path, from_snapshot=offer.snapshot))}'
+            print_hint(
+                f'restore the {plural(len(offer.apart), "source")} it lacks from {cyan(offer.snapshot)}, '
+                f'the newest snapshot holding {them}:',
+                restore_command(rest, config_path, from_snapshot=offer.snapshot),
             )
         if offer.overlapping:
             rest = replace(request, all=False, source=offer.overlapping, tag=[], on_conflict=keep_newer)
             overlap = 'overlaps' if len(offer.overlapping) == 1 else 'overlap'
-            print(
-                f'  restore the {plural(len(offer.overlapping), "source")} from {cyan(offer.snapshot)} that {overlap} what was '
-                f'restored before, keeping the newer copy of each file: '
-                f'{cyan(restore_command(rest, config_path, from_snapshot=offer.snapshot))}'
+            print_hint(
+                f'restore the {plural(len(offer.overlapping), "source")} from {cyan(offer.snapshot)} that {overlap} what was '
+                'restored before, keeping the newer copy of each file:',
+                restore_command(rest, config_path, from_snapshot=offer.snapshot),
             )
 
 
@@ -3060,7 +3104,10 @@ def show_config(config_path, config, warnings, as_json=False):
         print(f'\n  {yellow("nothing to back up: no back_up_paths, no git.repos")}')
 
     excludes = config.get('skip_names_matching', DEFAULT_SKIP_NAMES)
-    print(f'\n  {bold("skip names matching:")} {", ".join(excludes)}{default_mark("skip_names_matching")}')
+    label = 'skip names matching:'
+    # Each continuation line starts under the first name, so the list reads as one column.
+    names = wrapped(f'{bold(label)} {", ".join(excludes)}{default_mark("skip_names_matching")}', hang=' ' * (len(label) + 3))
+    print(f'\n{names}')
     max_size_mb = config.get('skip_files_over_mb')
     size_limit = 'no limit' if max_size_mb is None else f'{max_size_mb} MB'
     print(f'  {bold("skip files over:")} {size_limit}{default_mark("skip_files_over_mb")}')
