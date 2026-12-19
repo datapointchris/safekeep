@@ -44,6 +44,7 @@ from itertools import product
 from pathlib import Path
 from typing import Any
 from typing import NoReturn
+from typing import assert_never
 
 from pytermstyle import bold
 from pytermstyle import clip
@@ -249,6 +250,54 @@ class ConflictPolicy(StrEnum):
     OVERWRITE = 'overwrite'
     NEWER = 'newer'
     ASK = 'ask'
+
+    @property
+    def snapshot_wins(self) -> bool:
+        """Whether the snapshot's copy replaces a file already at the target.
+
+        backup, overwrite and an answered ask replace it. skip and newer keep a target file that is
+        newer, which also makes them the policies a later restore can pass on unchanged.
+        """
+        match self:
+            case ConflictPolicy.BACKUP | ConflictPolicy.OVERWRITE | ConflictPolicy.ASK:
+                return True
+            case ConflictPolicy.SKIP | ConflictPolicy.NEWER:
+                return False
+            case _ as unmatched:
+                assert_never(unmatched)
+
+    @property
+    def keeps_replaced_copy(self) -> bool:
+        """Whether a replaced file is kept beside the restored one, with PRE_RESTORE_SUFFIX added."""
+        match self:
+            case ConflictPolicy.BACKUP:
+                return True
+            case ConflictPolicy.OVERWRITE | ConflictPolicy.ASK | ConflictPolicy.SKIP | ConflictPolicy.NEWER:
+                return False
+            case _ as unmatched:
+                assert_never(unmatched)
+
+    @property
+    def rsync_flags(self) -> list[str]:
+        """The rsync flags that carry this policy out.
+
+        A policy where the snapshot wins compares by checksum. rsync skips a file with the same size
+        and mtime without ever reading it, which is right for a sync and wrong for a restore: a file
+        corrupted in place keeps both its size and its timestamp, and that is precisely the file
+        being restored over. Checksum rather than --ignore-times, so genuinely identical files are
+        still skipped and no .pre-restore copy is manufactured for a file that never changed.
+        """
+        match self:
+            case ConflictPolicy.BACKUP:
+                return ['--checksum', '--backup', f'--suffix={PRE_RESTORE_SUFFIX}']
+            case ConflictPolicy.OVERWRITE | ConflictPolicy.ASK:
+                return ['--checksum']
+            case ConflictPolicy.NEWER:
+                return ['--update']
+            case ConflictPolicy.SKIP:
+                return ['--ignore-existing']
+            case _ as unmatched:
+                assert_never(unmatched)
 
 
 # The policy `restore` applies without `--on-conflict`, and the one a printed restore leaves unsaid.
@@ -2141,7 +2190,7 @@ def restore_file_line(name, entry, kind, on_conflict: ConflictPolicy):
     label = f'  {cyan(kind)}' if kind else ''
     if entry is None or not entry['existed']:
         return f'{green("+")} {name}{label}'
-    kept = f'  {yellow(f"kept {PRE_RESTORE_SUFFIX} copy")}' if on_conflict == ConflictPolicy.BACKUP else ''
+    kept = f'  {yellow(f"kept {PRE_RESTORE_SUFFIX} copy")}' if on_conflict.keeps_replaced_copy else ''
     return f'{yellow("~")} {name}{label}{kept}'
 
 
@@ -2193,25 +2242,7 @@ def restore_source(snapshot_dir, row, target_root, manifest_home, target_home, s
         kind = kinds.get(snapshot_rel(entry['origin'])) if entry else ''
         print(f'      {restore_file_line(name, entry, kind, request.on_conflict)}')
 
-    cmd = ['rsync', '-a']
-    if request.on_conflict == ConflictPolicy.NEWER:
-        cmd.append('--update')
-    elif request.on_conflict in (ConflictPolicy.BACKUP, ConflictPolicy.OVERWRITE, ConflictPolicy.ASK):
-        # backup, overwrite and an answered ask all mean the snapshot wins, so the quick check
-        # has to go. rsync skips a file with the same size and mtime without ever reading it,
-        # which is right for a sync and wrong for a restore: a file corrupted in place keeps
-        # both its size and its timestamp, and that is precisely the file being restored over.
-        # Checksum rather than --ignore-times, so genuinely identical files are still skipped
-        # and no .pre-restore copy is manufactured for a file that never changed.
-        cmd.append('--checksum')
-        if request.on_conflict == ConflictPolicy.BACKUP:
-            cmd.extend(['--backup', f'--suffix={PRE_RESTORE_SUFFIX}'])
-    elif request.on_conflict == ConflictPolicy.SKIP:
-        cmd.append('--ignore-existing')
-    else:
-        # A policy not named above leaves every file already at the target alone, because the
-        # answer that cannot lose anything is the one to fall back on.
-        cmd.append('--ignore-existing')
+    cmd = ['rsync', '-a', *request.on_conflict.rsync_flags]
 
     if request.skip_symlinked and stored.is_dir():
         for abs_path in symlinked:
@@ -2512,7 +2543,7 @@ def do_restore(config, config_path, request: RestoreRequest):
         print(f'  taken by a run narrowed to {yellow(narrowing_flags(narrowed_to))}, so it holds only the sources that matched')
     if manifest_home and manifest_home != target_home:
         print(f'  remapping {cyan(manifest_home)} -> {cyan(target_home)}')
-    if request.on_conflict in (ConflictPolicy.BACKUP, ConflictPolicy.OVERWRITE, ConflictPolicy.ASK) and not request.dry_run:
+    if request.on_conflict.snapshot_wins and not request.dry_run:
         # Named because it is the whole reason a restore takes as long as it does, and an
         # unexplained wait reads as a hang. The other two modes skip on mtime and are quick.
         print(f'  comparing by {cyan("checksum")}, which reads every file on both sides')
@@ -2612,8 +2643,9 @@ def print_restores_of_the_rest(dest, snapshot_dir, manifest, request: RestoreReq
                 'so one below may offer a source the config has since dropped'
             )
         )
-    # A file a newer snapshot just wrote is kept where an older one shares it. skip already keeps every existing file.
-    keep_newer = request.on_conflict if request.on_conflict in (ConflictPolicy.SKIP, ConflictPolicy.NEWER) else ConflictPolicy.NEWER
+    # A file a newer snapshot just wrote is kept where an older one shares it. A policy where the
+    # snapshot does not win already keeps it.
+    keep_newer = ConflictPolicy.NEWER if request.on_conflict.snapshot_wins else request.on_conflict
     for offer in offers:
         if offer.apart:
             rest = replace(request, all=False, source=offer.apart, tag=[])
