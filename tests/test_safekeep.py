@@ -1821,6 +1821,7 @@ def test_snapshots_show_json_carries_its_sources_and_fails_on_an_absent_one(tmp_
 
     files = read_json(config_path, 'snapshots', 'show', name, '--source', str(source_tree / 'notes'))
     assert {row['path'] for row in files} == {str(source_tree / 'notes' / leaf) for leaf in ('plain.md', 'secret.txt', 'run.sh')}
+    assert read_json(config_path, 'snapshots', 'show', name, '--source', 'notes') == files
 
     absent = run_safekeep('--config', str(config_path), 'snapshots', 'show', '2020-01-01', '--json')
     assert absent.returncode == 1

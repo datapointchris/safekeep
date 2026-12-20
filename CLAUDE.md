@@ -42,8 +42,10 @@ newest snapshot ends by printing a restore for each selected source it lacks, fr
 snapshot holding it. A manifest without the key predates it and might be narrowed, so it is read as
 full for display but never ends that walk.
 
-`--source` has one predicate, `source_selects`, for backup, restore and the check before either. A
-path selects the source at it and those beneath it, and a bare word matches as a substring.
+`--source` has one predicate, `source_selects`, for backup, restore, the check before either and
+`snapshots show`. A path selects the source at it and those beneath it, and a bare word matches as
+a substring. `snapshots show` shows one source, so it takes an exact match first and refuses a
+needle that selects several, listing them.
 
 `restore` requires `--all`, `--source` or `--tag` and never infers one. On a terminal with none,
 it opens fzf pickers instead. A selection that matches nothing exits 1.

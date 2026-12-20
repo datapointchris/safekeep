@@ -401,7 +401,14 @@ def snapshots_show(
             show_default=False,
         ),
     ] = None,
-    source: Annotated[str | None, typer.Option('--source', metavar='PATH', help='The files the snapshot holds for one source')] = None,
+    source: Annotated[
+        str | None,
+        typer.Option(
+            '--source',
+            metavar='PATH',
+            help='The files the snapshot holds for the source at PATH, or for a bare word, the one source whose path contains it',
+        ),
+    ] = None,
     as_json: JsonOption = False,
 ) -> None:
     """One snapshot: the machine and config that wrote it, and its sources with their sizes and tags.

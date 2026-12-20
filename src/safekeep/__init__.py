@@ -1902,11 +1902,21 @@ def show_snapshot_source_files(dest, date, source, config_path, as_json=False):
     home_now = str(Path.home())
     wanted = normalized_needle(source)
     rows = source_rows(manifest.get('groups', []))
-    row = next((row for row in rows if wanted in source_names(row['source'], home_then, home_now)), None)
-    if row is None:
+    names = {row['source']: source_names(row['source'], home_then, home_now) for row in rows}
+    # Matched as backup and restore match a --source, except that this shows one source: the one
+    # named exactly where there is one, since a path also selects every source beneath it.
+    exact = [row for row in rows if wanted in names[row['source']]]
+    matches = exact or [row for row in rows if any(source_selects(source, name) for name in names[row['source']])]
+    if not matches:
         held = ', '.join(tilde(remap_home(row['source'], home_then, home_now)) for row in rows)
         print(f'{red("safekeep:")} {source} is not a source in {snapshot_dir.name}\n  its sources: {held}', file=sys.stderr)
         sys.exit(1)
+    if len(matches) > 1:
+        print(f'{red("safekeep:")} {source} matches {plural(len(matches), "source")} in {snapshot_dir.name}, so name one:', file=sys.stderr)
+        for match in matches:
+            print(f'    {tilde(remap_home(match["source"], home_then, home_now))}', file=sys.stderr)
+        sys.exit(1)
+    row = matches[0]
     source = row['source']
 
     kinds = file_kinds(manifest)
