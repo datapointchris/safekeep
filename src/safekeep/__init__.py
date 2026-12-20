@@ -142,6 +142,10 @@ class Kind(StrEnum):
 # thing a snapshot never holds, since a clone puts everything else back.
 KIND_LABELS = {Kind.PATH: 'path', Kind.GIT_UNTRACKED: 'untracked', Kind.GIT_IGNORED: 'ignored'}
 
+# The kind of config entry that writes each kind of group. A tag listing reads the config and a
+# snapshot side by side, so a source must carry the same kind name from either side.
+ENTRY_KINDS = {Kind.PATH: 'path', Kind.GIT_UNTRACKED: 'git repo', Kind.GIT_IGNORED: 'git repo'}
+
 PRE_RESTORE_SUFFIX = '.pre-restore'
 
 
@@ -1344,9 +1348,9 @@ def show_snapshot_record(dest, date, config_path, as_json=False):
 
 def config_entries(config):
     """Every config entry as (kind, path, tags) — the paths first, then the git repos."""
-    entries = [('path', path, tags) for path, tags in normalize_entries(config.get('back_up_paths', []))]
+    entries = [(ENTRY_KINDS[Kind.PATH], path, tags) for path, tags in normalize_entries(config.get('back_up_paths', []))]
     repos, _, _ = repo_entries(config)
-    return entries + [('git repo', path, tags) for path, tags in repos]
+    return entries + [(ENTRY_KINDS[Kind.GIT_UNTRACKED], path, tags) for path, tags in repos]
 
 
 def snapshot_to_size_against(dest, date, config_path):
@@ -1373,15 +1377,16 @@ def snapshot_sources(manifest):
         return {}
     manifest_home = manifest.get('home')
     target_home = str(Path.home())
-    sources: dict[str, dict[str, Any]] = {}
-    for group in manifest.get('groups', []):
-        source = remap_home(group['source'], manifest_home, target_home)
-        kind = 'path' if group['kind'] == Kind.PATH else 'git repo'
-        stored = sources.setdefault(source, {'kind': kind, 'tags': [], 'files': 0, 'bytes': 0})
-        stored['tags'] += [tag for tag in group.get('tags', []) if tag not in stored['tags']]
-        stored['files'] += group.get('files', 0)
-        stored['bytes'] += group.get('bytes', 0)
-    return sources
+    remapped = [group | {'source': remap_home(group['source'], manifest_home, target_home)} for group in manifest.get('groups', [])]
+    return {
+        row['source']: {
+            'kind': ENTRY_KINDS.get(row['kinds'][0], row['kinds'][0]),
+            'tags': row['tags'],
+            'files': row['files'],
+            'bytes': row['bytes'],
+        }
+        for row in source_rows(remapped)
+    }
 
 
 NOT_IN_CONFIG = 'not in the config'
