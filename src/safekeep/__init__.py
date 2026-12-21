@@ -31,6 +31,7 @@ import sys
 import tempfile
 import time
 import tomllib
+import uuid
 from dataclasses import dataclass
 from dataclasses import replace
 from enum import StrEnum
@@ -52,13 +53,6 @@ from pytermstyle import cyan
 from pytermstyle import green
 from pytermstyle import red
 from pytermstyle import yellow
-
-# Keys are phrases that state what safekeep will do, so the file reads as a description of the
-# backup rather than a dump of this program's variables.
-REQUIRED_KEYS = {'back_up_to'}
-VALID_KEYS = {'back_up_to', 'back_up_paths', 'git', 'skip_names_matching', 'skip_files_over_mb'}
-# 'repos' names the subject of this block; every other key states what happens to it.
-VALID_REPO_KEYS = {'repos', 'back_up_untracked_files', 'back_up_ignored_files_matching'}
 
 # Keys that once meant something, where ignoring one changes nothing about what is copied. An
 # unknown key warns and is ignored. A retired key warns and is ignored too, with a message of its
@@ -95,6 +89,19 @@ DEFAULT_SKIP_NAMES = [
     '.terraform',
 ]
 
+# Each setting a config may leave out, with the value a run takes in its place. Every reader
+# takes a setting through `setting` or `repo_setting`, and `config show` marks a value that came
+# from here, so a default and a value the file wrote never read the same.
+SETTING_DEFAULTS = {'skip_names_matching': DEFAULT_SKIP_NAMES, 'skip_files_over_mb': None}
+REPO_SETTING_DEFAULTS = {'back_up_untracked_files': True, 'back_up_ignored_files_matching': []}
+
+# Keys are phrases that state what safekeep will do, so the file reads as a description of the
+# backup rather than a dump of this program's variables.
+REQUIRED_KEYS = {'back_up_to'}
+VALID_KEYS = {'back_up_to', 'back_up_paths', 'git', *SETTING_DEFAULTS}
+# 'repos' names the subject of this block; every other key states what happens to it.
+VALID_REPO_KEYS = {'repos', *REPO_SETTING_DEFAULTS}
+
 
 def xdg_home(variable, fallback):
     """An XDG base directory: the variable when it holds an absolute path, else its default under home."""
@@ -121,7 +128,8 @@ SINGLE_TAG_EXAMPLE = 'tags = ["wsl"]'
 # rules out strict ISO 8601, whose extended time separator is exactly what cannot be written --
 # so the time is hyphenated to stay readable rather than run together as HHMMSS.
 SNAPSHOT_FORMAT = '%Y-%m-%dT%H-%M-%S'
-SNAPSHOT_NAME = re.compile(r'\d{4}-\d{2}-\d{2}(T\d{2}-\d{2}-\d{2})?')
+# Every format a snapshot directory may be named in: a run's second, or a day alone.
+SNAPSHOT_FORMATS = (SNAPSHOT_FORMAT, '%Y-%m-%d')
 
 MANIFEST_NAME = '.safekeep-manifest.json'
 # 2 added the per-file lists on the git-derived groups, which is what lets a restore say that
@@ -444,9 +452,24 @@ def print_first_config_route():
     print('  a restore needs nothing else from the config', file=sys.stderr)
 
 
+def is_snapshot_name(name):
+    """Whether a directory name is one a snapshot is named in, read by the formats that write one.
+
+    strptime alone takes `2026-1-5` for a date, so a name counts only where formatting what it
+    parsed to gives the name back.
+    """
+    for snapshot_format in SNAPSHOT_FORMATS:
+        try:
+            if dt.datetime.strptime(name, snapshot_format).strftime(snapshot_format) == name:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def holds_snapshots(directory):
     try:
-        return any(child.is_dir() and SNAPSHOT_NAME.fullmatch(child.name) for child in directory.iterdir())
+        return any(child.is_dir() and is_snapshot_name(child.name) for child in directory.iterdir())
     except OSError:
         return False
 
@@ -564,7 +587,7 @@ def load_config(config_path):
     for key in sorted(set(repos.keys()) - VALID_REPO_KEYS):
         warnings.append(f'git.{key}: unrecognized key, ignored')
     if not repos.get('repos'):
-        for key in ('back_up_untracked_files', 'back_up_ignored_files_matching'):
+        for key in REPO_SETTING_DEFAULTS:
             if repos.get(key):
                 warnings.append(f'git.{key}: no repos listed in git.repos, so it does nothing')
 
@@ -580,13 +603,27 @@ def destination(config) -> Path:
     return Path(config['back_up_to']).expanduser()
 
 
+def setting(config, key):
+    """A top-level setting: the value the config wrote, or the default SETTING_DEFAULTS declares."""
+    return config.get(key, SETTING_DEFAULTS[key])
+
+
+def repo_setting(config, key):
+    """A [git] setting: the value the config wrote, or the default REPO_SETTING_DEFAULTS declares."""
+    return config.get('git', {}).get(key, REPO_SETTING_DEFAULTS[key])
+
+
+def path_entries(config):
+    """The config's [[back_up_paths]] blocks as [(expanded_path, tags)]; none when it lists none."""
+    return normalize_entries(config.get('back_up_paths', []))
+
+
 def repo_entries(config):
     """Return the repos and what to take from each, as ([(path, tags)], untracked, patterns)."""
-    repos = config.get('git', {})
     return (
-        normalize_entries(repos.get('repos', [])),
-        repos.get('back_up_untracked_files', True),
-        repos.get('back_up_ignored_files_matching', []),
+        normalize_entries(config.get('git', {}).get('repos', [])),
+        repo_setting(config, 'back_up_untracked_files'),
+        repo_setting(config, 'back_up_ignored_files_matching'),
     )
 
 
@@ -623,17 +660,22 @@ def normalize_entries(entries):
     return normalized
 
 
-def git_env():
-    """The environment with every GIT_* variable removed.
+def run_git(repo_path, *args):
+    """Run git in a repository and return its stdout. Every git call safekeep makes goes through here.
 
-    `cwd` alone does not decide which repository git reads. An inherited GIT_DIR
-    or GIT_INDEX_FILE overrides it, and git exports both to every hook it runs —
-    so a backup triggered from a hook, a `git rebase --exec`, or a pre-commit run
-    would list another repository's files while appearing to succeed. For a backup
-    tool that is the worst failure mode available: the wrong file set, silently,
-    with a zero exit code.
+    git runs with every GIT_* variable removed from its environment. `cwd` alone does not decide
+    which repository git reads. An inherited GIT_DIR or GIT_INDEX_FILE overrides it, and git
+    exports both to every hook it runs -- so a backup triggered from a hook, a `git rebase
+    --exec`, or a pre-commit run would list another repository's files while appearing to
+    succeed. For a backup tool that is the worst failure mode available: the wrong file set,
+    silently, with a zero exit code.
+
+    Raises subprocess.CalledProcessError with git's stderr on a non-zero exit, and
+    FileNotFoundError where git is not installed. Each caller decides what a failure means for
+    its own question.
     """
-    return {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+    environment = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+    return subprocess.run(['git', *args], cwd=repo_path, capture_output=True, text=True, check=True, env=environment).stdout
 
 
 def git_failure(error):
@@ -657,15 +699,8 @@ def git_ls_untracked(repo_path):
     with nothing untracked.
     """
     try:
-        result = subprocess.run(
-            ['git', 'ls-files', '--others', '--exclude-standard'],
-            cwd=repo_path,
-            capture_output=True,
-            text=True,
-            check=True,
-            env=git_env(),
-        )
-        return [repo_path / line for line in result.stdout.strip().splitlines() if line]
+        listed = run_git(repo_path, 'ls-files', '--others', '--exclude-standard')
+        return [repo_path / line for line in listed.strip().splitlines() if line]
     except (subprocess.CalledProcessError, FileNotFoundError) as error:
         print(f'  {yellow("warning:")} could not list untracked files in {cyan(str(repo_path))}: {git_failure(error)}')
         return None
@@ -679,28 +714,14 @@ def git_ls_ignored(repo_path, patterns):
     matching the given glob patterns.
     """
     try:
-        all_result = subprocess.run(
-            ['git', 'ls-files', '--others'],
-            cwd=repo_path,
-            capture_output=True,
-            text=True,
-            check=True,
-            env=git_env(),
-        )
-        untracked_result = subprocess.run(
-            ['git', 'ls-files', '--others', '--exclude-standard'],
-            cwd=repo_path,
-            capture_output=True,
-            text=True,
-            check=True,
-            env=git_env(),
-        )
+        all_listed = run_git(repo_path, 'ls-files', '--others')
+        untracked_listed = run_git(repo_path, 'ls-files', '--others', '--exclude-standard')
     except (subprocess.CalledProcessError, FileNotFoundError) as error:
         print(f'  {yellow("warning:")} could not list ignored files in {cyan(str(repo_path))}: {git_failure(error)}')
         return []
 
-    all_files = set(all_result.stdout.strip().splitlines())
-    untracked_files = set(untracked_result.stdout.strip().splitlines())
+    all_files = set(all_listed.strip().splitlines())
+    untracked_files = set(untracked_listed.strip().splitlines())
     ignored_files = all_files - untracked_files
 
     matched = []
@@ -1045,6 +1066,27 @@ def run_rsync_naming_files(cmd, report):
     check_rsync(cmd, process.wait())
 
 
+def write_manifest(snapshot_dir, manifest):
+    """Put a snapshot's manifest in place whole, by writing a temp file and renaming it over the manifest.
+
+    The manifest is the only record of what a snapshot holds, and read_manifest reads a truncated
+    one as absent, so an interrupted write would leave the snapshot unrestorable. The temp has a
+    name of its own in the snapshot, so the rename never crosses a filesystem. It is opened with
+    the mode an ordinary write gets, rather than tempfile's 0600, so whoever can read the
+    snapshot can read its manifest.
+    """
+    target = Path(snapshot_dir) / MANIFEST_NAME
+    temp = target.with_name(f'{MANIFEST_NAME}.{uuid.uuid4().hex}')
+    descriptor = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    try:
+        with os.fdopen(descriptor, 'w') as f:
+            f.write(json.dumps(manifest, indent=2) + '\n')
+        os.replace(temp, target)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
+
+
 def read_manifest(snapshot_dir):
     """Read a snapshot's manifest, or None if it has none or it cannot be read; `manifest_problem` says which."""
     manifest_path = Path(snapshot_dir) / MANIFEST_NAME
@@ -1084,7 +1126,7 @@ def snapshot_dirs(dest):
     """
     if not dest.exists():
         return []
-    dated = [d for d in dest.iterdir() if d.is_dir() and SNAPSHOT_NAME.fullmatch(d.name)]
+    dated = [d for d in dest.iterdir() if d.is_dir() and is_snapshot_name(d.name)]
     return sorted(dated, key=lambda d: d.name, reverse=True)
 
 
@@ -1346,9 +1388,24 @@ def show_snapshot_record(dest, date, config_path, as_json=False):
             print(f'  config warning: {warning}')
 
 
+def backed_up_sources(config):
+    """The entries a backup run takes files from, as ([(path, tags)] for paths, [(path, tags)] for repos).
+
+    A repo counts only where a git setting takes files from it: its untracked files, or ignored
+    files matching a pattern. With both off a run copies nothing from it, so a selection naming
+    only that repo selects nothing. Backup, its narrowing and the check before it all read this.
+    """
+    repos, back_up_untracked, ignored_patterns = repo_entries(config)
+    return path_entries(config), (repos if back_up_untracked or ignored_patterns else [])
+
+
 def config_entries(config):
-    """Every config entry as (kind, path, tags) — the paths first, then the git repos."""
-    entries = [(ENTRY_KINDS[Kind.PATH], path, tags) for path, tags in normalize_entries(config.get('back_up_paths', []))]
+    """Every config entry as (kind, path, tags), the paths first, then the git repos.
+
+    For the tag listing, which shows every entry the config declares, whether or not a backup
+    takes files from it.
+    """
+    entries = [(ENTRY_KINDS[Kind.PATH], path, tags) for path, tags in path_entries(config)]
     repos, _, _ = repo_entries(config)
     return entries + [(ENTRY_KINDS[Kind.GIT_UNTRACKED], path, tags) for path, tags in repos]
 
@@ -1447,10 +1504,20 @@ def size_cell(files, num_bytes):
     return f'{plural(files, "file"):>12}  {human_size(num_bytes):>9}'
 
 
+def is_at_or_beneath(path, root):
+    """Whether `path` is `root` or lies beneath it, read as path strings rather than as prefixes.
+
+    `/code/app` is not beneath `/code/ap`. A trailing slash on `root` is ignored, so `/` holds
+    every absolute path. Every check of a path against a source, a selection or a home asks here.
+    """
+    path, root = str(path), str(root)
+    return path == root or path.startswith(root.rstrip('/') + '/')
+
+
 def tilde(source):
     """A source with this machine's home abbreviated, since that prefix is on nearly every row."""
     home = str(Path.home())
-    if source == home or source.startswith(home + '/'):
+    if home != '/' and is_at_or_beneath(source, home):
         return '~' + source[len(home) :]
     return source
 
@@ -1991,7 +2058,7 @@ def rows_inside_sources(snapshot_dir, manifest, needles):
         for group in manifest.get('groups', []):
             source = group['source']
             named = next(
-                (name for name in source_names(source, home_then, home_now) if wanted.startswith(name.rstrip('/') + '/')),
+                (name for name in source_names(source, home_then, home_now) if wanted != name and is_at_or_beneath(wanted, name)),
                 None,
             )
             if named is None:
@@ -2007,7 +2074,7 @@ def rows_inside_sources(snapshot_dir, manifest, needles):
             # A repo's two groups share one subtree, and the file lists say which kind is here.
             rel = snapshot_rel(origin)
             listed = group.get('paths')
-            holds_it = listed is None or any(path == rel or path.startswith(rel + '/') for path in listed)
+            holds_it = listed is None or any(is_at_or_beneath(path, rel) for path in listed)
             if holds_it and group['kind'] not in row['kinds']:
                 row['kinds'].append(group['kind'])
             row['tags'] += [tag for tag in group.get('tags', []) if tag not in row['tags']]
@@ -2021,11 +2088,10 @@ def rows_inside_sources(snapshot_dir, manifest, needles):
 
 def remap_home(source, manifest_home, target_home):
     """Rewrite a source path recorded under the backup machine's home into this one's."""
-    if manifest_home in (None, target_home):
+    # A home of / holds every path, and moving /etc under the new home is never what it means.
+    if manifest_home in (None, target_home, '/'):
         return source
-    if source == manifest_home:
-        return target_home
-    if source.startswith(manifest_home + '/'):
+    if is_at_or_beneath(source, manifest_home):
         return target_home + source[len(manifest_home) :]
     return source
 
@@ -2044,7 +2110,7 @@ def source_selects(needle, source):
     """
     wanted = normalized_needle(needle)
     if os.path.isabs(wanted):
-        return source == wanted or source.startswith(wanted.rstrip('/') + '/')
+        return is_at_or_beneath(source, wanted)
     return wanted in source
 
 
@@ -2055,8 +2121,7 @@ def source_names(source, manifest_home, target_home):
 
 def paths_under(source, candidates):
     """Absolute paths from candidates that are the source itself or live beneath it."""
-    prefix = str(source).rstrip('/') + '/'
-    return [p for p in candidates if p == str(source) or p.startswith(prefix)]
+    return [p for p in candidates if is_at_or_beneath(p, source)]
 
 
 def paths_under_any(sources, candidates):
@@ -2709,7 +2774,7 @@ def sources_held_before(dest, snapshot_dir, manifest, request: RestoreRequest):
             if source in seen:
                 continue
             path = remap_home(row['source'], older.get('home'), home_now)
-            shares = any(source.startswith(held + '/') or held.startswith(source + '/') for held in seen)
+            shares = any(is_at_or_beneath(source, held) or is_at_or_beneath(held, source) for held in seen)
             (overlapping if shares else apart).append(path)
             taken.add(source)
         seen |= taken
@@ -2741,12 +2806,12 @@ def narrowing(config, request: BackupRequest):
     """The selection a run records as narrowing its snapshot, or None where it left no source out.
 
     A selection every source matches narrows nothing, and marking it would send `restore --all`
-    to an older snapshot for files this one holds. Repos count only where a run takes files from them.
+    to an older snapshot for files this one holds.
     """
     if not request.tag and not request.source:
         return None
-    repos, back_up_untracked, ignored_patterns = repo_entries(config)
-    covered = normalize_entries(config.get('back_up_paths', [])) + (repos if back_up_untracked or ignored_patterns else [])
+    paths, repos = backed_up_sources(config)
+    covered = paths + repos
     if len(select_sources(covered, request)) == len(covered):
         return None
     return {'tags': list(request.tag), 'sources': list(request.source)}
@@ -2766,60 +2831,112 @@ def narrowing_flags(narrowed_to):
 
 
 def require_known_selection(config, config_path, request: BackupRequest):
-    """Reject a --tag or --group that matches nothing in the config.
+    """Reject a --tag or --source that matches no source a backup takes files from.
 
     A run that covers nothing reads exactly like a run that covered everything it was asked to,
     since the summary only reports what was copied. A typo has to fail rather than succeed at
-    backing up nothing.
+    backing up nothing, and so does a selection naming only a repo no git setting takes files from.
     """
-    entries = config_entries(config)
-    known = sorted(set(chain.from_iterable(tags for _, _, tags in entries)))
+    paths, repos = backed_up_sources(config)
+    entries = paths + repos
+    known = sorted(set(chain.from_iterable(tags for _, tags in entries)))
     unknown = [tag for tag in request.tag if tag not in known]
     if unknown:
         print(
-            f'{red("safekeep:")} no source in config {cyan(config_handle(config_path))} carries {yellow(", ".join(unknown))}',
+            f'{red("safekeep:")} no source that config {cyan(config_handle(config_path))} backs up carries {yellow(", ".join(unknown))}',
             file=sys.stderr,
         )
         print(f'  tags: {green(", ".join(known)) if known else yellow("none")}', file=sys.stderr)
         sys.exit(2)
     for needle in request.source:
-        if not any(source_selects(needle, str(path)) for _, path, _ in entries):
-            print(f'{red("safekeep:")} no source in the config matches {yellow(needle)}', file=sys.stderr)
-            for _, path, _ in entries:
+        if not any(source_selects(needle, str(path)) for path, _ in entries):
+            print(f'{red("safekeep:")} no source that the config backs up matches {yellow(needle)}', file=sys.stderr)
+            for path, _ in entries:
                 print(f'    {tilde(str(path))}', file=sys.stderr)
             sys.exit(2)
 
 
+def group_record(kind, source, tags, survey, files=None):
+    """One manifest group: what a run collected from one source, counted by its survey.
+
+    A git group also lists the files it holds, so a restore can say which of a repo's files it
+    just wrote was untracked and which was gitignored. A path group lists none -- see file_kinds.
+    """
+    group = {'kind': kind, 'source': str(source), 'tags': tags, 'files': survey['files'], 'bytes': survey['bytes']}
+    if files is not None:
+        group['paths'] = [snapshot_rel(f) for f in files]
+    return group
+
+
+def this_runs_value(earlier, later, run):
+    """A merge rule for a key that describes the run rather than the files: the later run's value."""
+    return later
+
+
+def merged_groups(earlier, later, run):
+    """Every group either run wrote, with this run's replacing the earlier one for the same kind and source."""
+    replaced = {group_id(group) for group in later}
+    return [group for group in earlier or [] if group_id(group) not in replaced] + later
+
+
+def merged_records(earlier, later, run):
+    """A path-keyed record from both runs, this run's entry winning where both have one."""
+    return {**(earlier or {}), **later}
+
+
+def merged_skipped_large(earlier, later, run):
+    """This run's verdict on an oversized file, replacing the earlier one only under the sources it walked."""
+    covered = [group['source'] for group in run['groups']]
+    return [skipped for skipped in earlier or [] if not paths_under_any(covered, [skipped['path']])] + later
+
+
+# How merge_manifest folds each key a backup writes into the manifest already in the snapshot.
+# Every key is declared, so a new one has to say how it folds before any backup will write it.
+# A rule takes the earlier run's value (None where it lacks the key), this run's, and this run's
+# whole manifest.
+MANIFEST_MERGES = {
+    'version': this_runs_value,
+    'safekeep_version': this_runs_value,
+    'created': this_runs_value,
+    'hostname': this_runs_value,
+    'home': this_runs_value,
+    'config_name': this_runs_value,
+    'linked_from': this_runs_value,
+    'narrowed_to': lambda earlier, later, run: merged_narrowing(earlier, later),
+    'excludes': this_runs_value,
+    'max_file_size_mb': this_runs_value,
+    'default_file_mode': this_runs_value,
+    'default_dir_mode': this_runs_value,
+    'config_warnings': this_runs_value,
+    # Written only when --label was typed, so a run without the flag leaves the earlier note.
+    'label': this_runs_value,
+    'groups': merged_groups,
+    'modes': merged_records,
+    'symlinks': merged_records,
+    'skipped_large': merged_skipped_large,
+}
+
+
 def merge_manifest(existing, manifest):
-    """This run's manifest folded into the one already in the snapshot.
+    """This run's manifest folded into the one already in the snapshot, key by key through MANIFEST_MERGES.
 
-    Reached only when two runs land in the same second and therefore share a snapshot name.
-
-    The failure it prevents is the worst one available: rsync never deletes, so a second run's
-    files land beside the first's, and writing a manifest that names only the second run's groups
-    would leave the rest on disk and unrestorable. The manifest is the only record of what a
+    Folding happens only when two runs land in the same second and therefore share a snapshot
+    name. The failure it prevents is the worst one available: rsync never deletes, so a second
+    run's files land beside the first's, and writing a manifest that names only the second run's
+    groups would leave the rest on disk and unrestorable. The manifest is the only record of what a
     snapshot holds.
 
-    The scalar keys take this run's value by ordinary dict-merge, which is also what carries
-    'label' correctly: do_backup writes that key only when --label was typed, so an absent flag
-    leaves it out and the earlier note survives with no special case here.
+    A key this run writes with no rule raises, on every backup rather than only a same-second
+    one, so the omission shows in the first run that writes it. A key only the earlier manifest
+    holds is kept as it was, since an older or newer build may have written keys this one never
+    declares.
     """
+    undeclared = sorted(set(manifest) - set(MANIFEST_MERGES))
+    if undeclared:
+        raise ValueError(f'manifest keys with no merge rule in MANIFEST_MERGES: {", ".join(undeclared)}')
     if existing is None:
         return manifest
-
-    replaced = {group_id(group) for group in manifest['groups']}
-    covered = [group['source'] for group in manifest['groups']]
-    merged = {**existing, **manifest}
-    merged['groups'] = [g for g in existing.get('groups', []) if group_id(g) not in replaced] + manifest['groups']
-    merged['modes'] = {**existing.get('modes', {}), **manifest['modes']}
-    merged['symlinks'] = {**existing.get('symlinks', {}), **manifest['symlinks']}
-    merged['narrowed_to'] = merged_narrowing(existing.get('narrowed_to'), manifest.get('narrowed_to'))
-    # This run's verdict on an oversized file replaces the old one, but only for the sources it
-    # actually walked.
-    merged['skipped_large'] = [
-        skipped for skipped in existing.get('skipped_large', []) if not paths_under_any(covered, [skipped['path']])
-    ] + manifest['skipped_large']
-    return merged
+    return existing | {key: MANIFEST_MERGES[key](existing.get(key), value, manifest) for key, value in manifest.items()}
 
 
 def do_backup(config, config_path, warnings, request: BackupRequest):
@@ -2847,9 +2964,9 @@ def do_backup(config, config_path, warnings, request: BackupRequest):
 
     start_time = time.monotonic()
     dest = destination(config)
-    excludes = config.get('skip_names_matching', DEFAULT_SKIP_NAMES)
+    excludes = setting(config, 'skip_names_matching')
     exclude = exclude_pattern(excludes)
-    max_size_mb = config.get('skip_files_over_mb')
+    max_size_mb = setting(config, 'skip_files_over_mb')
 
     # Checked against the nearest directory that exists, so a dry run can answer without creating it.
     nearest = next(path for path in (dest, *dest.parents) if path.exists())
@@ -2909,7 +3026,8 @@ def do_backup(config, config_path, warnings, request: BackupRequest):
     if request.label is not None:
         manifest['label'] = request.label.strip() or None
 
-    entries = select_sources(normalize_entries(config.get('back_up_paths', [])), request)
+    paths, repos = backed_up_sources(config)
+    entries = select_sources(paths, request)
     if entries:
         print(f'\n{bold("paths:")}')
         present = []
@@ -2919,14 +3037,12 @@ def do_backup(config, config_path, warnings, request: BackupRequest):
                 continue
             survey = survey_tree(path, excludes, max_size_mb)
             merge_survey(manifest, survey)
-            manifest['groups'].append(
-                {'kind': Kind.PATH, 'source': str(path), 'tags': tags, 'files': survey['files'], 'bytes': survey['bytes']}
-            )
+            manifest['groups'].append(group_record(Kind.PATH, path, tags, survey))
             present.append(path)
         copied = rsync_paths(present, dest_base, excludes, request.dry_run, max_size_mb, link_dest)
         print(f'  {copy_tally(request.dry_run, copied, plural(len(present), "source"))}')
 
-    repos, back_up_untracked, ignored_patterns = repo_entries(config)
+    _, back_up_untracked, ignored_patterns = repo_entries(config)
     repos = select_sources(repos, request)
     if repos and back_up_untracked:
         print(f'\n{bold("untracked:")}')
@@ -2942,19 +3058,7 @@ def do_backup(config, config_path, warnings, request: BackupRequest):
             merge_survey(manifest, survey)
             skipped = {snapshot_rel(s['path']) for s in survey['skipped_large']}
             copyable = [f for f in filtered if snapshot_rel(f) not in skipped]
-            manifest['groups'].append(
-                {
-                    'kind': Kind.GIT_UNTRACKED,
-                    'source': str(repo_path),
-                    'tags': tags,
-                    'files': survey['files'],
-                    'bytes': survey['bytes'],
-                    # The file list, so a restore can say which of a repo's files it just wrote
-                    # was untracked and which was gitignored. Only the git groups carry one --
-                    # see file_kinds.
-                    'paths': [snapshot_rel(f) for f in copyable],
-                }
-            )
+            manifest['groups'].append(group_record(Kind.GIT_UNTRACKED, repo_path, tags, survey, copyable))
             copied = rsync_untracked(copyable, dest_base, request.dry_run, link_dest)
             print(f'  {copy_tally(request.dry_run, copied, cyan(tilde(str(repo_path))))}')
 
@@ -2971,16 +3075,7 @@ def do_backup(config, config_path, warnings, request: BackupRequest):
             merge_survey(manifest, survey)
             skipped = {snapshot_rel(s['path']) for s in survey['skipped_large']}
             copyable = [f for f in filtered if snapshot_rel(f) not in skipped]
-            manifest['groups'].append(
-                {
-                    'kind': Kind.GIT_IGNORED,
-                    'source': str(repo_path),
-                    'tags': tags,
-                    'files': survey['files'],
-                    'bytes': survey['bytes'],
-                    'paths': [snapshot_rel(f) for f in copyable],
-                }
-            )
+            manifest['groups'].append(group_record(Kind.GIT_IGNORED, repo_path, tags, survey, copyable))
             copied = rsync_untracked(copyable, dest_base, request.dry_run, link_dest)
             print(f'  {copy_tally(request.dry_run, copied, cyan(tilde(str(repo_path))))}')
 
@@ -2992,7 +3087,7 @@ def do_backup(config, config_path, warnings, request: BackupRequest):
         dest_base.mkdir(parents=True, exist_ok=True)
         manifest['linked_from'] = link_source_of(dest_base, link_dest)
         written = merge_manifest(read_manifest(dest_base), manifest)
-        (dest_base / MANIFEST_NAME).write_text(json.dumps(written, indent=2) + '\n')
+        write_manifest(dest_base, written)
 
     if manifest['skipped_large']:
         print(f'\n{yellow("skipped")} {bold(plural(len(manifest["skipped_large"]), "file"))} over {max_size_mb} MB')
@@ -3078,7 +3173,7 @@ def edit_config(config_path):
         print(f'{yellow("safekeep:")} editor {yellow(parts[0])} exited with status {status}', file=sys.stderr)
 
     config, warnings = load_config(config_path)
-    entries = normalize_entries(config.get('back_up_paths', []))
+    entries = path_entries(config)
     repos, _, _ = repo_entries(config)
     summary = f'{plural(len(entries), "path")}, {plural(len(repos), "git repo")}'
     print(f'{green("safekeep:")} {cyan(str(config_path))} — {summary}')
@@ -3093,8 +3188,8 @@ def defaulted_keys(config):
     so this is what says which of the two a shown value is.
     """
     git = config.get('git', {})
-    top = [key for key in ('skip_names_matching', 'skip_files_over_mb') if key not in config]
-    nested = [f'git.{key}' for key in ('back_up_untracked_files', 'back_up_ignored_files_matching') if key not in git]
+    top = [key for key in SETTING_DEFAULTS if key not in config]
+    nested = [f'git.{key}' for key in REPO_SETTING_DEFAULTS if key not in git]
     return top + nested
 
 
@@ -3107,14 +3202,14 @@ def show_config(config_path, config, warnings, as_json=False):
             {
                 'path': str(config_path),
                 'back_up_to': config['back_up_to'],
-                'back_up_paths': [{'path': str(path), 'tags': tags} for path, tags in normalize_entries(config.get('back_up_paths', []))],
+                'back_up_paths': [{'path': str(path), 'tags': tags} for path, tags in path_entries(config)],
                 'git': {
                     'repos': [{'path': str(path), 'tags': tags} for path, tags in repos],
                     'back_up_untracked_files': back_up_untracked,
                     'back_up_ignored_files_matching': ignored_patterns,
                 },
-                'skip_names_matching': config.get('skip_names_matching', DEFAULT_SKIP_NAMES),
-                'skip_files_over_mb': config.get('skip_files_over_mb'),
+                'skip_names_matching': setting(config, 'skip_names_matching'),
+                'skip_files_over_mb': setting(config, 'skip_files_over_mb'),
                 'defaulted': defaulted,
                 'warnings': warnings,
             }
@@ -3128,7 +3223,7 @@ def show_config(config_path, config, warnings, as_json=False):
     print()
     print(f'  {bold("back up to:")} {cyan(config["back_up_to"])}')
 
-    entries = normalize_entries(config.get('back_up_paths', []))
+    entries = path_entries(config)
     repos, back_up_untracked, ignored_patterns = repo_entries(config)
 
     if entries:
@@ -3150,12 +3245,12 @@ def show_config(config_path, config, warnings, as_json=False):
     if not entries and not repos:
         print(f'\n  {yellow("nothing to back up: no back_up_paths, no git.repos")}')
 
-    excludes = config.get('skip_names_matching', DEFAULT_SKIP_NAMES)
+    excludes = setting(config, 'skip_names_matching')
     label = 'skip names matching:'
     # Each continuation line starts under the first name, so the list reads as one column.
     names = wrapped(f'{bold(label)} {", ".join(excludes)}{default_mark("skip_names_matching")}', hang=' ' * (len(label) + 3))
     print(f'\n{names}')
-    max_size_mb = config.get('skip_files_over_mb')
+    max_size_mb = setting(config, 'skip_files_over_mb')
     size_limit = 'no limit' if max_size_mb is None else f'{max_size_mb} MB'
     print(f'  {bold("skip files over:")} {size_limit}{default_mark("skip_files_over_mb")}')
 

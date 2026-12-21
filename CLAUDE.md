@@ -30,7 +30,54 @@ fails mypy rather than a run. `src/safekeep/__init__.py` holds the logic and pri
   share a name, and `merge_manifest` folds the second into the first. rsync never deletes, so a
   manifest naming only the second run would strand the first run's files.
 - **A manifest key added later is read with a default.** Older snapshots lack it and are never
-  rewritten.
+  rewritten. It also needs a row in `MANIFEST_MERGES` saying how a same-second run folds it, and
+  every backup raises on a key without one.
+
+## Every external effect has one door
+
+Anything that leaves the process goes through one named function, and every caller uses it. That
+function is where a timeout, an environment change or a test stub attaches, once. Each door lives
+in `src/safekeep/__init__.py`, except the network's.
+
+- **git** runs only through `run_git`. It strips every `GIT_*` variable, so a backup started
+  from a hook lists the configured repo rather than the hook's. `git_ls_untracked` and
+  `git_ls_ignored` call it, and each decides what a failure means for its own question.
+- **rsync** copies only through `run_rsync_naming_files`, which backup and restore both reach.
+  `rsync_help` is the one other rsync call: an option probe that copies nothing.
+- **fzf** runs only through `fzf`, for the restore pickers.
+- **The editor** runs only in `edit_config`.
+- **The network** is reached only by pyselfupdate: the `update` command, and the once-a-day
+  release check that `notify` runs on a terminal.
+
+## The runtime dependencies are accepted, and this is what each reaches
+
+safekeep reads every file its config names: shell and editor settings, credentials and untracked
+work under the home. It also writes the destination, and on a restore the files it puts back. Any package it
+imports runs in that process with that reach. The copying is rsync and the config is read with
+stdlib `tomllib`, so three packages are all it declares. `uv.lock` pins the whole tree that the
+suite runs against. An install from a release tag holds to that tag's lock, while an install from
+a package index resolves each package afresh, within the floors in `pyproject.toml`.
+
+- **typer**, with rich, pygments, markdown-it-py, mdurl, shellingham and annotated-doc beneath it.
+  - *Reaches*: the process, and so every file above. None of it opens a socket.
+  - *Gives*: the command tree, the help screens, completion and argument parsing. The stdlib
+    `argparse` could parse, but would leave the help and the misplaced-option errors in
+    `main.py` to be built by hand.
+  - *Blast radius*: a malicious release could read or rewrite anything safekeep can, and
+    send it anywhere this user's network allows. A defect shows as a wrong parse or a crash.
+- **pyselfupdate**, with its `typer` extra.
+  - *Reaches*: GitHub's releases API, once a day, only when stdout and stderr are both a
+    terminal. On `safekeep update` it also runs git and uv, which fetch and reinstall safekeep. It is imported only for
+    those two, so a piped or scripted run never loads it.
+  - *Gives*: the update notice and the `update` command, with the install's own source and lock.
+  - *Blast radius*: it chooses the code the next run executes, so a compromise of it, or of the
+    release it is pointed at, is a compromise of safekeep. A defect fails the update and leaves the
+    installed version in place.
+- **pytermstyle**, held to a git tag in `[tool.uv.sources]`.
+  - *Reaches*: the strings it is handed, the environment and the terminal's width. It has no
+    dependencies, and opens no file or socket.
+  - *Gives*: the color helpers that read `NO_COLOR` and the terminal, shared with sibling CLIs.
+  - *Blast radius*: wrong or missing color. A change reaches safekeep only when the tag moves.
 
 ## A backup narrows, and a restore must be told
 
@@ -71,7 +118,8 @@ it opens fzf pickers instead. A selection that matches nothing exits 1.
   failed exit, so a command that doubles as a pane needs no exception.
 - An option on the wrong side of a command word is caught before click parses: a verb's option
   before the verb by `Namespace.parse_args`, and a root option after the command by
-  `InWorkflowOrder.parse_args`. Each prints the line with the option moved.
+  `InWorkflowOrder.parse_args`. A config name typed after `config show` or `config edit` is
+  caught by `ConfigNamedBeforeIt`. Each prints the line with the option or name moved.
 
 ## Paths follow XDG, so a test that moves HOME unsets them
 

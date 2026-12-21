@@ -19,11 +19,9 @@ classifiers = [
 # The only caller is the person running it, and uv fetches a matching interpreter.
 requires-python = ">=3.13"
 
-# pyselfupdate's [typer] extra is what the `update` command reports through.
-# The copying is rsync and the config is read with stdlib tomllib, so neither
-# needs a package here.
-# pyselfupdate resolves from PyPI and pytermstyle from git, purely because
-# 'pytermstyle' was already taken there.
+# What each of these can reach, why it is accepted, and its blast radius are in
+# CLAUDE.md. pyselfupdate resolves from PyPI and pytermstyle from git, purely
+# because 'pytermstyle' was already taken there.
 dependencies = [
     "pytermstyle",
     "pyselfupdate[typer]>=0.5.4",

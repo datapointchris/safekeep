@@ -737,6 +737,21 @@ def test_backup_narrows_to_the_sources_a_tag_covers(tmp_path, source_tree):
     assert [group['source'] for group in manifest['groups']] == [str(source_tree / 'real.conf')]
 
 
+def test_a_tag_on_a_repo_no_git_setting_takes_files_from_selects_nothing(tmp_path, source_tree):
+    """With both git settings off, a backup copies nothing from the repo, so --tag naming only it
+    is a selection that would back up nothing, and fails before writing a snapshot."""
+    dest = tmp_path / 'dest'
+    config_path = write_config(
+        tmp_path,
+        dest,
+        back_up_paths=[{'path': str(source_tree / 'notes'), 'tags': ['docs']}],
+        git={'repos': [{'path': str(source_tree), 'tags': ['work']}], 'back_up_untracked_files': False},
+    )
+    result = run_safekeep('--config', str(config_path), 'backup', 'run', '--tag', 'work')
+    assert result.returncode == 2, result.stderr
+    assert not dest.exists() or not any(dest.iterdir())
+
+
 def test_a_same_second_rerun_merges_rather_than_dropping_groups():
     """Two runs inside one second share a name. rsync never deletes, so a manifest naming only
     the second run's groups would leave the first run's files on disk and unrestorable — and the
@@ -1418,10 +1433,18 @@ def test_an_option_typed_before_a_verb_also_on_the_line_prints_one_retry_that_ru
 
 
 @pytest.mark.parametrize(
-    'typed', [['snapshots', 'list', '-c', 'CONFIG'], ['-c', 'CONFIG', 'restore', '--to', 'TARGET', '--all', '-n', '--no-input']]
+    'typed',
+    [
+        ['snapshots', 'list', '-c', 'CONFIG'],
+        ['-c', 'CONFIG', 'restore', '--to', 'TARGET', '--all', '-n', '--no-input'],
+        ['config', 'show', '--json', 'CONFIG'],
+    ],
 )
 def test_a_root_option_typed_after_the_command_prints_the_command_with_it_before(tmp_path, source_tree, typed):
-    """The root help says -c goes before the command, so -c or --no-input after it is the expected slip."""
+    """The root help says -c goes before the command, so -c or --no-input after it is the expected slip.
+
+    `config init NAME` takes the name after the verb, so a name after `config show` is the same slip.
+    """
     dest = tmp_path / 'dest'
     config_path = write_config(tmp_path, dest, back_up_paths=paths(source_tree / 'notes'))
     run_safekeep('--config', str(config_path), 'backup', 'run')

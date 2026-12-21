@@ -37,6 +37,7 @@ from safekeep import load_config
 from safekeep import resolve_config
 from safekeep import resolve_tag_index
 from safekeep import restore_command
+from safekeep import retyped_with_config
 from safekeep import safekeep_for
 from safekeep import shell_path
 from safekeep import show_config
@@ -149,6 +150,24 @@ class Namespace(TyperGroup):
             if at is None and verbs:
                 retries = '\n'.join(shlex.join(['safekeep', *before, verb, *args]) for verb in verbs)
                 ctx.fail(f'No such option: {flag}. It belongs to a verb, so it goes after one:\n{retries}')
+        return super().parse_args(ctx, args)
+
+
+class ConfigNamedBeforeIt(TyperCommand):
+    """A verb that reads the config `-c` names, which goes before the command as on every command.
+
+    A word after the verb is a config named in the wrong place. Click would answer it with a bare
+    extra-argument error, so the verb fails with the line retyped, the word moved to `-c`.
+    """
+
+    def parse_args(self, ctx: Any, args: list[str]) -> list[str]:
+        at = next((i for i, word in enumerate(args) if not word.startswith('-')), None)
+        if at is not None:
+            rest = args[:at] + args[at + 1 :]
+            typed = sys.argv[1:]
+            before = typed[: len(typed) - len(args)] if typed[len(typed) - len(args) :] == args else ctx.command_path.split()[1:]
+            retry = retyped_with_config([*before, *rest], args[at])
+            ctx.fail(f'Got unexpected extra argument ({args[at]}).\nA config is named with -c, before the command:\n{retry}')
         return super().parse_args(ctx, args)
 
 
@@ -670,6 +689,7 @@ app.add_typer(config_app, name='config', rich_help_panel='Manage')
 
 @config_app.command(
     'show',
+    cls=ConfigNamedBeforeIt,
     epilog=examples(
         ('safekeep config show', 'the config in use, which file it is, and any warnings about it'),
         ('safekeep -c work config show', 'another config, by name'),
@@ -686,6 +706,7 @@ def config_show(ctx: typer.Context, as_json: JsonOption = False) -> None:
 
 @config_app.command(
     'edit',
+    cls=ConfigNamedBeforeIt,
     epilog=examples(
         ('safekeep config edit', 'change the config, and have it checked when the editor closes'),
         ('safekeep -c work config edit', 'another config, by name'),
