@@ -603,6 +603,23 @@ def destination(config) -> Path:
     return Path(config['back_up_to']).expanduser()
 
 
+def destination_to_read(config, config_path) -> Path:
+    """The destination, for a command that reads snapshots. Exits 1 where it does not exist.
+
+    An unmounted drive or a mistyped `back_up_to` would otherwise read as a drive holding nothing,
+    so every read resolves the destination here. A backup does not, because it creates the directory.
+    """
+    dest = destination(config)
+    if dest.exists():
+        return dest
+    command = safekeep_for(config_path)
+    print(f'{red("safekeep:")} destination {yellow(str(dest))} (back_up_to) does not exist, so no snapshot was read', file=sys.stderr)
+    print('  if it is on a drive, mount the drive and run this again', file=sys.stderr)
+    print(f'  if the path is wrong, change it: {cyan(f"{command} config edit")}', file=sys.stderr)
+    print(f'  if nothing is backed up yet, take the first snapshot: {cyan(f"{command} backup run")}', file=sys.stderr)
+    sys.exit(1)
+
+
 def setting(config, key):
     """A top-level setting: the value the config wrote, or the default SETTING_DEFAULTS declares."""
     return config.get(key, SETTING_DEFAULTS[key])
@@ -1540,7 +1557,7 @@ def resolve_tag_index(config, config_path, from_date: str | None):
     Both verbs read the config and one snapshot together, and both report which snapshot they
     sized against — so the resolution is here rather than duplicated in each.
     """
-    dest = destination(config)
+    dest = destination_to_read(config, config_path)
     snapshot_dir, manifest = snapshot_to_size_against(dest, from_date, config_path)
     return tag_index(config, snapshot_sources(manifest)), dest, snapshot_dir
 
@@ -1785,7 +1802,7 @@ def safekeep_for(config_path):
 
 def show_files(config, config_path, missing: bool, from_date: str | None, as_json: bool):
     """Every file the snapshots hold, one line each, grouped under the newest snapshot holding it."""
-    dest = destination(config)
+    dest = destination_to_read(config, config_path)
     snapshots = restorable_snapshots(dest, from_date, config_path)
     copies, unreadable = newest_copies(snapshots, progress=not as_json)
     rows = sorted(copies.values(), key=lambda row: row['path'])
@@ -2541,11 +2558,12 @@ def do_restore(config, config_path, request: RestoreRequest):
     and a line per file as rsync writes it. The run ends with notes on paths that were symlinks
     when backed up, and with the restores that bring back what a narrowed snapshot lacks.
 
-    Exits 2 when `--on-conflict ask` cannot prompt. Exits 1 when no snapshot is restorable, the
-    manifest cannot be read, the selection cannot be asked for, or an explicit selection matches
-    nothing. A quit at the conflict prompt keeps the sources already restored and ends normally.
+    Exits 2 when `--on-conflict ask` cannot prompt. Exits 1 when the destination does not exist, no
+    snapshot is restorable, the manifest cannot be read, the selection cannot be asked for, or an
+    explicit selection matches nothing. A quit at the conflict prompt keeps the sources already
+    restored and ends normally.
     """
-    dest = destination(config)
+    dest = destination_to_read(config, config_path)
 
     if request.on_conflict == ConflictPolicy.ASK and not can_prompt(request.no_input):
         print(f'{red("safekeep:")} {cyan("--on-conflict ask")} has to be answered, and this run cannot ask', file=sys.stderr)

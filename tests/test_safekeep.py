@@ -617,6 +617,7 @@ def test_config_init_at_a_relative_path_prints_a_hint_that_runs_from_another_dir
 def test_a_config_typed_by_the_file_name_in_the_config_directory_is_offered_by_name(tmp_path):
     """The output names a config by what -c takes, and -c work.toml from elsewhere still finds work."""
     home = tmp_path / 'home'
+    (tmp_path / 'dest').mkdir()
     named_config(home, 'work', tmp_path / 'dest')
     named_config(home, 'laptop', tmp_path / 'other')
 
@@ -1375,6 +1376,22 @@ def test_every_read_of_an_absent_snapshot_names_it_and_the_ones_there_are(tmp_pa
     assert f'{latest_snapshot(dest).name}  (newest)' in result.stderr
 
 
+@pytest.mark.parametrize(
+    'args',
+    [('snapshots', 'list'), ('snapshots', 'list', '--json'), ('files', 'list'), ('tags', 'list')],
+)
+def test_a_listing_fails_on_a_destination_that_does_not_exist_and_passes_on_an_empty_one(tmp_path, source_tree, args):
+    """An unmounted drive has to differ from a drive holding nothing, for a script as for a person."""
+    dest = tmp_path / 'dest'
+    config_path = tagged(tmp_path, dest, (source_tree / 'notes', ['docs']))
+
+    absent = run_safekeep('--config', str(config_path), *args)
+    assert (absent.returncode, absent.stdout) == (1, '')
+
+    dest.mkdir()
+    assert run_safekeep('--config', str(config_path), *args).returncode == 0
+
+
 def test_a_source_the_snapshot_lacks_is_named_beside_the_ones_it_holds(tmp_path, source_tree):
     dest = tmp_path / 'dest'
     config_path = matrix_config(tmp_path, dest, source_tree)
@@ -1678,6 +1695,7 @@ def test_tags_from_sizes_against_the_snapshot_named(tmp_path, source_tree):
 
 def test_unknown_tag_lists_the_ones_that_exist(tmp_path, source_tree):
     dest = tmp_path / 'dest'
+    dest.mkdir()
     config_path = tagged(tmp_path, dest, (source_tree / 'notes', ['docs']))
     result = run_safekeep('--config', str(config_path), 'tags', 'show', 'nope')
     assert result.returncode == 2  # usage error: a name that was never valid
@@ -1696,18 +1714,11 @@ def test_tags_counts_the_sources_no_tag_reaches(tmp_path, source_tree):
     assert 'untagged in this snapshot: 1 source' in run_safekeep('--config', str(config_path), 'tags', 'list').stdout
 
 
-def test_tags_works_before_the_first_backup(tmp_path, source_tree):
-    dest = tmp_path / 'dest'
-    config_path = tagged(tmp_path, dest, (source_tree / 'notes', ['docs']))
-    result = run_safekeep('--config', str(config_path), 'tags', 'list')
-    assert result.returncode == 0
-    assert f'No snapshots at {dest} yet' in result.stdout
-
-
 def test_a_bare_string_tag_is_fatal(tmp_path, source_tree):
     """tags = "wsl" is a list of characters to Python, and the only symptom would be a restore
     selecting nothing from a snapshot whose config plainly carries the tag."""
     dest = tmp_path / 'dest'
+    dest.mkdir()
     config_path = write_config(tmp_path, dest, back_up_paths=[{'path': str(source_tree / 'notes'), 'tags': 'wsl'}])
     result = run_safekeep('--config', str(config_path), 'tags', 'list')
     assert result.returncode == 1
@@ -1806,6 +1817,7 @@ def test_files_hands_over_the_restore_that_brings_one_back(tmp_path, source_tree
 def test_an_empty_files_listing_is_an_empty_array(tmp_path, source_tree):
     """Before the first backup, and after one that left nothing behind."""
     dest = tmp_path / 'dest'
+    dest.mkdir()
     config_path = write_config(tmp_path, dest, back_up_paths=paths(source_tree / 'notes'))
     assert files_json(config_path) == []
     run_safekeep('--config', str(config_path), 'backup', 'run')
@@ -1823,6 +1835,7 @@ def read_json(config_path, *args):
 
 def test_snapshots_list_json_flags_a_snapshot_without_a_manifest(tmp_path, source_tree):
     dest = tmp_path / 'dest'
+    dest.mkdir()
     config_path = write_config(tmp_path, dest, back_up_paths=paths(source_tree / 'notes'))
     assert read_json(config_path, 'snapshots', 'list') == []
 

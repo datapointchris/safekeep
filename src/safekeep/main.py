@@ -28,7 +28,7 @@ from safekeep import REHEARSAL_ROOT
 from safekeep import BackupRequest
 from safekeep import ConflictPolicy
 from safekeep import RestoreRequest
-from safekeep import destination
+from safekeep import destination_to_read
 from safekeep import do_backup
 from safekeep import do_restore
 from safekeep import edit_config
@@ -398,7 +398,7 @@ def snapshots_list(ctx: typer.Context, as_json: JsonOption = False) -> None:
     is listed and marked, because safekeep cannot restore it.
     """
     config_path, config, _ = loaded(ctx)
-    show_snapshot_list(destination(config), config_path, as_json)
+    show_snapshot_list(destination_to_read(config, config_path), config_path, as_json)
 
 
 @snapshots_app.command(
@@ -435,13 +435,14 @@ def snapshots_show(
     An absent snapshot or source prints the reason on stderr and exits 1.
     """
     config_path, config, _ = loaded(ctx)
+    dest = destination_to_read(config, config_path)
     if date is None:
-        choices = snapshot_choices(destination(config), config_path)
+        choices = snapshot_choices(dest, config_path)
         ctx.fail(f"Missing SNAPSHOT: which snapshot to show. A date picks that day's last run.\n{choices}")
     if source:
-        show_snapshot_source_files(destination(config), date, source, config_path, as_json)
+        show_snapshot_source_files(dest, date, source, config_path, as_json)
     else:
-        show_snapshot_record(destination(config), date, config_path, as_json)
+        show_snapshot_record(dest, date, config_path, as_json)
 
 
 # --- files ------------------------------------------------------------------------------------

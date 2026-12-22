@@ -379,6 +379,8 @@ If the snapshot's home differs from the restoring machine's, paths under it are 
 
 **Every read takes `--json`**, which prints JSON to stdout, and a listing with no rows prints `[]`.
 An absent snapshot or source prints the reason on stderr and exits 1, with or without `--json`.
+So does a `back_up_to` that does not exist, because an unmounted drive would otherwise read as an
+empty one.
 The fzf preview panes run `snapshots show` too, and a pane shows stderr and a failed exit as it
 shows stdout.
 
