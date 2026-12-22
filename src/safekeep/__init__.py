@@ -2957,6 +2957,18 @@ def merge_manifest(existing, manifest):
     return existing | {key: MANIFEST_MERGES[key](existing.get(key), value, manifest) for key, value in manifest.items()}
 
 
+def refuse_empty_backup(reason, config_path, warnings, code) -> NoReturn:
+    """Exit without a snapshot, because an empty one would be the newest, which restores and tag listings read.
+
+    The config's warnings print with the reason, since a mistyped key is one way to list no source.
+    """
+    print(f'\n{red("safekeep:")} {reason}, so no snapshot was written', file=sys.stderr)
+    for warning in warnings:
+        print(f'  {yellow("config warning:")} {warning}', file=sys.stderr)
+    print(f'  change what it backs up: {cyan(f"{safekeep_for(config_path)} config edit")}', file=sys.stderr)
+    sys.exit(code)
+
+
 def do_backup(config, config_path, warnings, request: BackupRequest):
     """Copy the config's sources, or the ones `--tag` and `--source` select, into a new snapshot.
 
@@ -2966,10 +2978,14 @@ def do_backup(config, config_path, warnings, request: BackupRequest):
     snapshot where rsync and the destination allow it. A second run in the same second merges into
     the same snapshot. A dry run surveys and prints the same report, and writes nothing.
 
-    Exits 2 when a selection names nothing the config holds. Exits 1 when the destination cannot
-    be written or created, or when rsync fails with anything but a partial transfer, which warns.
+    Exits 2 when the config lists no source, or a selection names nothing the config holds. Exits 1
+    when no source could be collected, when the destination cannot be written or created, or when
+    rsync fails with anything but a partial transfer, which warns.
     """
     print(f'{bold("safekeep:")} using config {cyan(config_handle(config_path))}', flush=True)
+    if not any(backed_up_sources(config)):
+        reason = f'config {cyan(config_handle(config_path))} lists no path or git files to back up'
+        refuse_empty_backup(reason, config_path, warnings, code=2)
     narrowed_to = None
     if request.tag or request.source:
         require_known_selection(config, config_path, request)
@@ -3096,6 +3112,9 @@ def do_backup(config, config_path, warnings, request: BackupRequest):
             manifest['groups'].append(group_record(Kind.GIT_IGNORED, repo_path, tags, survey, copyable))
             copied = rsync_untracked(copyable, dest_base, request.dry_run, link_dest)
             print(f'  {copy_tally(request.dry_run, copied, cyan(tilde(str(repo_path))))}')
+
+    if not manifest['groups']:
+        refuse_empty_backup('nothing was collected from any source', config_path, warnings, code=1)
 
     total_files = sum(g['files'] for g in manifest['groups'])
     total_bytes = sum(g['bytes'] for g in manifest['groups'])

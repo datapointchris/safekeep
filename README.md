@@ -72,7 +72,8 @@ returns at once, so the check reads the file as it was unless the editor waits
 
 `backup run -n` checks that the destination is writable, or that its nearest existing parent is,
 and creates nothing. A source that does not exist is named `skip: … (not found)`, and the run goes
-on without it.
+on without it. Where that leaves no source, or the config lists none, the run fails and writes no
+snapshot.
 
 The rehearsal restores into `$XDG_CACHE_HOME/safekeep/rehearsal`, which is
 `~/.cache/safekeep/rehearsal` when the variable is unset. Deleting it costs nothing. A real restore

@@ -903,12 +903,19 @@ def test_backup_warns_when_a_listed_repo_is_not_a_git_repo(tmp_path, source_tree
     config_path = write_config(tmp_path, dest, git={'repos': [{'path': str(not_a_repo)}]})
 
     result = run_safekeep('--config', str(config_path), 'backup', 'run')
-    assert result.returncode == 0, result.stderr
     assert 'could not list untracked files' in plain(result.stdout)
+    assert result.returncode == 1, 'its only source gave nothing, so the run backed up nothing'
+    assert safekeep.snapshot_dirs(dest) == []
 
-    snapshot = next(d for d in dest.iterdir() if d.is_dir())
-    manifest = json.loads((snapshot / safekeep.MANIFEST_NAME).read_text())
-    assert [group for group in manifest['groups'] if group['kind'] == safekeep.Kind.GIT_UNTRACKED] == []
+
+@pytest.mark.parametrize('flags', [(), ('-n',)])
+def test_a_backup_of_a_config_with_no_sources_fails_and_writes_nothing(tmp_path, flags):
+    """A config holding only back_up_to reads a drive. An empty snapshot from it would become the
+    newest, and hide the real ones from every restore and tag listing."""
+    dest = tmp_path / 'dest'
+    config_path = write_config(tmp_path, dest)
+    assert run_safekeep('--config', str(config_path), 'backup', 'run', *flags).returncode == 2
+    assert not dest.exists()
 
 
 def test_backup_names_every_file_it_skipped_for_size(tmp_path, source_tree):
