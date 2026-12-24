@@ -3,7 +3,15 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_call:
+
+# A newer push to a pull request cancels its run in progress. A run another
+# workflow calls, such as a release, is keyed to its own run, so nothing
+# cancels it.
+concurrency:
+  group: validate-${{ github.event_name == 'pull_request' && contains(github.workflow_ref, '/.github/workflows/validate.yml@') && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && contains(github.workflow_ref, '/.github/workflows/validate.yml@') && github.event.action == 'synchronize' }}
 
 # actions: write lets a failed job cancel the rest of its run. A workflow
 # that calls this one grants it to the calling job, as GrantValidateCallers
@@ -21,6 +29,7 @@ jobs:
 
   python:
     name: "Python tests"
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-26.04
     steps:
 
@@ -69,8 +78,181 @@ jobs:
           -H "Accept: application/vnd.github+json"
           "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel"
 
+  python-floors:
+    name: "Python tests at each dependency's declared floor"
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-26.04
+    steps:
+
+      - name: Check out the commit
+        uses: actions/checkout@v7
+
+      # generated:python-floors
+      # A lower bound in pyproject.toml claims the code works at that release,
+      # and the python job installs only what uv.lock holds, which sits above
+      # it. This job installs the distribution's own dependencies at their
+      # floors, then imports every module and runs the tests there.
+      - name: Install uv
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: "0.12.24"
+
+      # The lock first, as the python job installs it. The first import pass
+      # runs against it, and the groups come back later at its releases.
+      - run: uv sync --all-extras --dev
+
+      # Every module of the distribution is imported, so an import no test
+      # reaches still meets its floor, such as one from a dependency's private
+      # module. The code lives in src/ where there is one, and otherwise at the
+      # top, apart from what setuptools leaves out of a flat layout, such as
+      # tests/, docs/, setup.py and conftest.py. A __main__ module runs its
+      # program on import, so it is left out.
+      #
+      # A module can need a package the distribution leaves to its host, such
+      # as a Spark runtime's pyarrow. It fails under the lock as well, and that
+      # is no floor's doing. So this pass records each module that fails under
+      # the lock, and the pass at the floors fails only on the others.
+      - name: Import every module at the locked releases
+        run: |
+          cat >"$RUNNER_TEMP/import_every_module.py" <<'PYTHON'
+          import importlib
+          import pathlib
+          import sys
+
+          flat_layout_excluded_packages = {
+              "benchmark", "benchmarks", "bin", "build", "changelog", "ci", "debian", "dist",
+              "doc", "docs", "documentation", "env", "example", "examples", "exercise",
+              "exercises", "fabfile", "htmlcov", "manpages", "news", "newsfragments", "python",
+              "requirements", "scripts", "site_scons", "tasks", "test", "tests", "tools",
+              "unit_test", "unit_tests", "util", "utils", "venv",
+          }
+          flat_layout_excluded_modules = {
+              "benchmark", "benchmarks", "build", "conanfile", "conftest", "dodo", "example",
+              "examples", "exercise", "exercises", "fabfile", "htmlcov", "manage", "noxfile",
+              "pavement", "setup", "tasks", "test", "tests", "toxfile",
+          }
+          mode, failing_under_the_lock = sys.argv[1], pathlib.Path(sys.argv[2])
+          src = pathlib.Path("src")
+          root = src if src.is_dir() else pathlib.Path(".")
+          sys.path.insert(0, str(root.resolve()))
+
+          def in_regular_packages(parts):
+              return all((root.joinpath(*parts[:depth]) / "__init__.py").is_file() for depth in range(1, len(parts)))
+
+          names = []
+          for entry in sorted(root.iterdir()):
+              name = entry.stem if entry.is_file() else entry.name
+              if name.startswith((".", "_")) or not name.isidentifier():
+                  continue
+              if entry.is_dir():
+                  if (entry / "__init__.py").is_file() and (root == src or name not in flat_layout_excluded_packages):
+                      for path in sorted(entry.rglob("*.py")):
+                          parts = path.relative_to(root).with_suffix("").parts
+                          if parts[-1] != "__main__" and in_regular_packages(parts):
+                              names.append(".".join(parts[:-1] if parts[-1] == "__init__" else parts))
+              elif entry.suffix == ".py" and (root == src or name not in flat_layout_excluded_modules):
+                  names.append(name)
+
+          failures = {}
+          for name in names:
+              try:
+                  importlib.import_module(name)
+              except (Exception, SystemExit) as error:
+                  failures[name] = f"{type(error).__name__}: {error}"
+
+          if mode == "record":
+              failing_under_the_lock.write_text("".join(f"{name}\n" for name in failures))
+              for name, error in failures.items():
+                  print(f"{name} does not import under the lock: {error}")
+              print(f"{len(names) - len(failures)} of {len(names)} modules under {root} import under the lock")
+              sys.exit(0)
+
+          expected = set(failing_under_the_lock.read_text().split())
+          for name, error in failures.items():
+              if name in expected:
+                  print(f"::notice::{name} does not import under the lock either: {error}")
+              else:
+                  print(f"::error::{name} does not import at the floors: {error}")
+          print(f"{len(names) - len(failures)} of {len(names)} modules under {root} import at the floors")
+          sys.exit(1 if set(failures) - expected else 0)
+          PYTHON
+          uv run --no-sync python "$RUNNER_TEMP/import_every_module.py" record "$RUNNER_TEMP/failing-under-the-lock.txt"
+
+      # The floors install below rewrites uv.lock, so the lock's releases are
+      # written down first: once with the groups the sync above installed, and
+      # once without them. uv picks the groups in both, as it did for that sync.
+      # Each lists another workspace member that a group names as `-e ./<member>`.
+      - name: Export the locked releases
+        run: |
+          uv export --quiet --frozen --no-hashes --no-annotate --no-header --no-emit-project --all-extras --dev -o "$RUNNER_TEMP/locked.txt"
+          uv export --quiet --frozen --no-hashes --no-annotate --no-header --no-emit-project --all-extras --no-default-groups -o "$RUNNER_TEMP/locked-without-groups.txt"
+
+      # lowest-direct resolves past the lock. Each direct dependency of the
+      # distribution and its extras takes the lowest release its bound admits,
+      # and each transitive one its newest. The install is exact, so it also
+      # removes what that resolution leaves out, such as a compiled partner of
+      # a package that moved, and every dependency group.
+      - name: Move the dependencies to their floors
+        run: uv sync --resolution lowest-direct --all-extras --no-default-groups
+
+      # pytest and the rest of the groups go back at the releases uv.lock
+      # holds, because the floors a group declares are no claim a user meets.
+      # A package goes back only where the groups alone brought it in and the
+      # floors install did not, so nothing the floors install chose is moved.
+      - name: Put the dependency groups back at their locked releases
+        run: |
+          uv run --no-sync python - "$RUNNER_TEMP/locked.txt" "$RUNNER_TEMP/locked-without-groups.txt" "$(uv workspace dir)" >"$RUNNER_TEMP/groups.txt" <<'PYTHON'
+          import importlib.metadata
+          import pathlib
+          import re
+          import sys
+
+          def key(requirement):
+              if requirement.startswith("-e "):
+                  return requirement
+              name = re.match(r"[A-Za-z0-9][A-Za-z0-9._-]*", requirement)
+              return re.sub(r"[-_.]+", "-", name.group()).lower() if name else None
+
+          locked_path, without_groups_path, workspace = sys.argv[1:]
+          locked, without_groups = (pathlib.Path(path).read_text().splitlines() for path in (locked_path, without_groups_path))
+          kept = {key(line) for line in without_groups} | {key(dist.metadata["Name"]) for dist in importlib.metadata.distributions()}
+          for line in locked:
+              if key(line) and key(line) not in kept:
+                  # uv writes a member's path from the workspace root, and this step runs in the component.
+                  print(f"-e {pathlib.Path(workspace, line[3:])}" if line.startswith("-e ") else line)
+          PYTHON
+          if [ -s "$RUNNER_TEMP/groups.txt" ]; then uv pip install --no-deps -r "$RUNNER_TEMP/groups.txt"; fi
+
+      # A plain `uv run` would see the lock's resolution differ from its own,
+      # resolve again at the newest releases and install those, so each step
+      # from here runs with --no-sync.
+      - name: Import every module at the floors
+        run: uv run --no-sync python "$RUNNER_TEMP/import_every_module.py" check "$RUNNER_TEMP/failing-under-the-lock.txt"
+
+      # pytest exits 5 when it collects nothing, as the python job allows.
+      - name: Test
+        run: |
+          set +e
+          uv run --no-sync pytest
+          code=$?
+          set -e
+          if [ "$code" -eq 0 ] || [ "$code" -eq 5 ]; then exit 0; fi
+          exit 1
+
+      # generated:cancel-run-on-failure
+      - name: Cancel the rest of this run, since this job failed
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          curl -fsS -X POST
+          -H "Authorization: Bearer $GH_TOKEN"
+          -H "Accept: application/vnd.github+json"
+          "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/cancel"
+
   hooks:
     name: "Pre-commit hooks"
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-26.04
     steps:
 
@@ -533,6 +715,7 @@ jobs:
 
   added-findings:
     name: "High and critical findings new in this change"
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-26.04
     steps:
 
