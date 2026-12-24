@@ -359,9 +359,15 @@ jobs:
       # distribution and its extras takes the lowest release its bound admits,
       # and each transitive one its newest. The install is exact, so it also
       # removes what that resolution leaves out, such as a compiled partner of
-      # a package that moved, and every dependency group.
+      # a package that moved, and every dependency group. The sync rewrites
+      # uv.lock, so the committed lock goes back once it ends. A test that reads
+      # uv.lock then reads the lock whose releases the first sync put in uv's
+      # cache. homelab's host-deploys syncs a copy of it offline from that cache.
       - name: Move the dependencies to their floors
-        run: uv sync --resolution lowest-direct --all-extras --no-default-groups
+        run: |
+          cp "$(uv workspace dir)/uv.lock" "$RUNNER_TEMP/uv.lock"
+          uv sync --resolution lowest-direct --all-extras --no-default-groups
+          cp "$RUNNER_TEMP/uv.lock" "$(uv workspace dir)/uv.lock"
 
       # pytest and the rest of the groups go back at the releases uv.lock
       # holds, because the floors a group declares are no claim a user meets.
