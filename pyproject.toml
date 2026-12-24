@@ -25,7 +25,7 @@ requires-python = ">=3.13"
 dependencies = [
     "pytermstyle",
     "pyselfupdate[typer]>=0.5.4",
-    "typer>=0.16.0",
+    "typer>=0.16.1",
 ]
 
 [tool.uv.sources]

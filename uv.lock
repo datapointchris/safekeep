@@ -605,7 +605,7 @@ dev = [
 requires-dist = [
     { name = "pyselfupdate", extras = ["typer"], specifier = ">=0.5.4" },
     { name = "pytermstyle", git = "https://github.com/datapointchris/pytermstyle?tag=v0.1.1" },
-    { name = "typer", specifier = ">=0.16.0" },
+    { name = "typer", specifier = ">=0.16.1" },
 ]
 
 [package.metadata.requires-dev]
