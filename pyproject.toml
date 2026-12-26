@@ -85,7 +85,6 @@ dataclasses = "dc"
 
 [tool.mypy]
 pretty = true
-ignore_missing_imports = true
 check_untyped_defs = true
 warn_return_any = false
 
@@ -131,7 +130,6 @@ managed = [
     ["ruff", "lint", "flake8-import-conventions", "extend-aliases", "pyspark.sql.types"],
     ["ruff", "lint", "per-file-ignores", "__init__.py"],
     ["mypy", "pretty"],
-    ["mypy", "ignore_missing_imports"],
     ["mypy", "check_untyped_defs"],
     ["mypy", "warn_return_any"],
     ["pyright", "typeCheckingMode"],

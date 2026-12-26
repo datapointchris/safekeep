@@ -1,4 +1,4 @@
-# forge-toolchain: 73
+# forge-toolchain: 76
 fail_fast: true
 default_stages: [pre-commit]
 repos:
@@ -287,7 +287,14 @@ repos:
   # --all-extras, because some repos keep mypy itself in a `dev` extra, and a
   # plain `uv run` installs no extras. It also gives mypy the types an extra
   # brings. --all-groups, because `mypy .` reads the tests, and a repo may keep
-  # pytest in a `test` group that a plain `uv run` leaves out.
+  # pytest in a `test` group that a plain `uv run` leaves out. --all-packages,
+  # because under a workspace root that is itself a built package, `uv run`
+  # installs the root alone, and mypy reads each member's imports as missing.
+  # The probe takes the same flags, because `uv run` syncs exactly, and a probe
+  # without them would uninstall what the check then installs again.
+  #
+  # mypy's own stub installer stays off. It runs `python -m pip`, and a uv
+  # environment holds no pip. A repo declares its typeshed stubs in a group.
   #
   # mypy runs only where the project declares it. Without the guard, `uv run`
   # falls back to whatever mypy is on PATH: a workstation's passes the commit,
@@ -298,9 +305,9 @@ repos:
       - id: mypy
         name: mypy
         entry: >-
-          bash -c 'uv run --all-extras --all-groups python -c "import importlib.util as u, sys; sys.exit(0 if u.find_spec(sys.argv[1]) else 3)" mypy;
+          bash -c 'uv run --all-packages --all-extras --all-groups python -c "import importlib.util as u, sys; sys.exit(0 if u.find_spec(sys.argv[1]) else 3)" mypy;
           status=$?; case $status in
-          0) exec uv run --all-extras --all-groups mypy . --install-types --non-interactive ;;
+          0) exec uv run --all-packages --all-extras --all-groups mypy . ;;
           3) echo "mypy is not a project dependency, so nothing is type-checked" ;;
           *) exit $status ;;
           esac'
