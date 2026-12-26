@@ -2297,6 +2297,20 @@ def test_a_tag_restore_from_a_narrowed_snapshot_prints_the_restore_of_the_tagged
     assert (target / safekeep.snapshot_rel(source_tree / 'notes') / 'plain.md').read_text() == 'plain\n'
 
 
+def test_files_list_fails_when_a_snapshot_manifest_cannot_be_read(tmp_path, source_tree):
+    """The older snapshot's files are still listed, but the listing cannot call itself whole."""
+    dest = tmp_path / 'dest'
+    config_path = write_config(tmp_path, dest, back_up_paths=paths(source_tree / 'notes'))
+    run_safekeep('--config', str(config_path), 'backup', 'run')
+    age_todays_snapshot(dest, '2021-01-01')
+    run_safekeep('--config', str(config_path), 'backup', 'run')
+    (latest_snapshot(dest) / safekeep.MANIFEST_NAME).write_text('{')
+
+    listed = run_safekeep('--config', str(config_path), 'files', 'list', '--json')
+    assert listed.returncode == 1
+    assert {row['snapshot'] for row in json.loads(listed.stdout)} == {'2021-01-01'}
+
+
 def without_narrowing_record(snapshot_dir):
     """A manifest as safekeep 2.2.0 and earlier wrote every one, with no narrowed_to key."""
     path = snapshot_dir / safekeep.MANIFEST_NAME

@@ -1162,6 +1162,43 @@ def list_snapshots(dest):
     return [(d, read_manifest(d)) for d in snapshot_dirs(dest)]
 
 
+def readable_snapshots(dest):
+    """The snapshots at dest newest first, split into (directory, manifest) pairs whose manifest
+    reads and the directories whose manifest is missing or cannot be read.
+
+    Split rather than filtered, so a caller that passes over a snapshot can say which and why: a
+    snapshot dropped without a word reads as one that was never taken.
+    """
+    readable, unreadable = [], []
+    for snapshot_dir, manifest in list_snapshots(dest):
+        if manifest is None:
+            unreadable.append(snapshot_dir)
+        else:
+            readable.append((snapshot_dir, manifest))
+    return readable, unreadable
+
+
+def newest_readable_snapshot(dest):
+    """The newest snapshot whose manifest reads, as (directory, manifest), or (None, None), and
+    the newer directories passed over because their manifest is missing or cannot be read.
+
+    Stops at the first manifest that reads, because a destination holds every snapshot ever taken.
+    """
+    passed_over: list[Path] = []
+    for snapshot_dir in snapshot_dirs(dest):
+        manifest = read_manifest(snapshot_dir)
+        if manifest is not None:
+            return snapshot_dir, manifest, passed_over
+        passed_over.append(snapshot_dir)
+    return None, None, passed_over
+
+
+def report_passed_over(passed_over):
+    """Name on stderr each snapshot a command passed over, with what reading its manifest met."""
+    for snapshot_dir in passed_over:
+        print(f'{yellow("safekeep:")} passed over snapshot {snapshot_dir.name}: {manifest_problem(snapshot_dir)}', file=sys.stderr)
+
+
 def resolve_snapshot(dest, wanted):
     """The snapshot `wanted` names: that name exactly, or the newest run of a day it prefixes.
 
@@ -1439,15 +1476,20 @@ def config_entries(config):
 
 
 def snapshot_to_size_against(dest, date, config_path):
-    """The snapshot a tag listing reports against: the one named, or the newest restorable one."""
-    snapshots = [(d, m) for d, m in list_snapshots(dest) if m is not None]
+    """The snapshot a tag listing reports against: the one named, or the newest restorable one.
+
+    Each newer snapshot passed over for an unreadable manifest is named on stderr, so the listing
+    is not mistaken for one read against the newest snapshot.
+    """
     if date is None:
-        return snapshots[0] if snapshots else (None, None)
+        snapshot_dir, manifest, passed_over = newest_readable_snapshot(dest)
+        report_passed_over(passed_over)
+        return snapshot_dir, manifest
     named = resolve_snapshot(dest, date)
-    for snapshot_dir, manifest in snapshots:
-        if snapshot_dir == named:
-            return snapshot_dir, manifest
-    fail_unreadable(dest, date, named, config_path)
+    manifest = read_manifest(named) if named else None
+    if manifest is None:
+        fail_unreadable(dest, date, named, config_path)
+    return named, manifest
 
 
 def snapshot_sources(manifest):
@@ -1694,10 +1736,12 @@ def show_tag(config, config_path, name: str, from_date: str | None, as_json: boo
 
 
 def restorable_snapshots(dest, date, config_path):
-    """Every snapshot with a manifest, newest first, or only the one `date` names."""
+    """Every snapshot with a manifest, newest first, or only the one `date` names, and the
+    manifest path of each snapshot left out because its manifest is missing or cannot be read."""
     if date is None:
-        return [(d, m) for d, m in list_snapshots(dest) if m is not None]
-    return [snapshot_to_size_against(dest, date, config_path)]
+        readable, unreadable = readable_snapshots(dest)
+        return readable, [str(snapshot_dir / MANIFEST_NAME) for snapshot_dir in unreadable]
+    return [snapshot_to_size_against(dest, date, config_path)], []
 
 
 def snapshot_files(snapshot_dir, manifest, unreadable):
@@ -1815,8 +1859,9 @@ def safekeep_for(config_path):
 def show_files(config, config_path, missing: bool, from_date: str | None, as_json: bool):
     """Every file the snapshots hold, one line each, grouped under the newest snapshot holding it."""
     dest = destination_to_read(config, config_path)
-    snapshots = restorable_snapshots(dest, from_date, config_path)
-    copies, unreadable = newest_copies(snapshots, progress=not as_json)
+    snapshots, unreadable_manifests = restorable_snapshots(dest, from_date, config_path)
+    copies, unreadable_paths = newest_copies(snapshots, progress=not as_json)
+    unreadable = unreadable_manifests + unreadable_paths
     rows = sorted(copies.values(), key=lambda row: row['path'])
     absent = [row for row in rows if not row['here']]
     if missing:
@@ -1831,6 +1876,8 @@ def show_files(config, config_path, missing: bool, from_date: str | None, as_jso
     if not snapshots:
         print(f'{yellow("safekeep:")} no restorable snapshots at {cyan(str(dest))}')
         print(f'  take one: {cyan(f"{safekeep_for(config_path)} backup run")}')
+        if unreadable:
+            report_unreadable(unreadable)
         return
 
     read_from = f'snapshot {cyan(snapshots[0][0].name)}' if from_date else f'{plural(len(snapshots), "snapshot")}'
@@ -1907,8 +1954,12 @@ def preview_safekeep(config_path):
 
 
 def pick_snapshot(dest, config_path):
-    """Interactively choose a snapshot, previewing each one's manifest."""
-    snapshots = [(d, m) for d, m in list_snapshots(dest) if m is not None]
+    """Interactively choose a snapshot, previewing each one's manifest.
+
+    A snapshot whose manifest cannot be read is no choice, so it is named on stderr instead.
+    """
+    snapshots, passed_over = readable_snapshots(dest)
+    report_passed_over(passed_over)
     if not snapshots:
         print(f'{red("safekeep:")} no restorable snapshots at {cyan(str(dest))}', file=sys.stderr)
         sys.exit(1)
@@ -2606,7 +2657,10 @@ def do_restore(config, config_path, request: RestoreRequest):
             print(f'{yellow("safekeep:")} nothing selected, nothing restored')
             return
     else:
-        newest = next((d for d in snapshot_dirs(dest) if read_manifest(d) is not None), None)
+        # A newer snapshot passed over is named, because restoring an older one while saying
+        # nothing would read as a restore of the newest.
+        newest, _, passed_over = newest_readable_snapshot(dest)
+        report_passed_over(passed_over)
         if newest is None:
             print(f'{red("safekeep:")} no restorable snapshots at {cyan(str(dest))}', file=sys.stderr)
             print(f'  take one: {cyan(f"{safekeep_for(config_path)} backup run")}', file=sys.stderr)
