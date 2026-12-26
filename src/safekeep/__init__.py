@@ -2534,6 +2534,15 @@ def explain_empty_selection(dest, manifest, date, request: RestoreRequest, confi
         )
 
 
+def tags_carried_anywhere(config, dest):
+    """Every tag the config gives a source, and every tag any readable snapshot at dest recorded."""
+    carried = {tag for _, _, tags in config_entries(config) for tag in tags}
+    for _, manifest in list_snapshots(dest):
+        if manifest is not None:
+            carried.update(tag for group in manifest.get('groups', []) for tag in group.get('tags', []))
+    return carried
+
+
 def can_prompt(no_input: bool):
     """Whether a question may be asked: --no-input never allows one, and otherwise
     stdin has to be a terminal.
@@ -2552,9 +2561,10 @@ def do_restore(config, config_path, request: RestoreRequest):
     and a line per file as rsync writes it. The run ends with notes on paths that were symlinks
     when backed up, and with the restores that bring back what a narrowed snapshot lacks.
 
-    Exits 2 when `--on-conflict ask` cannot prompt. Exits 1 when the destination does not exist, no
-    snapshot is restorable, the manifest cannot be read, the selection cannot be asked for, or an
-    explicit selection matches nothing. A quit at the conflict prompt keeps the sources already
+    Exits 2 when `--on-conflict ask` cannot prompt, or when a `--tag` matches nothing and neither
+    the config nor any snapshot carries it. Exits 1 when the destination does not exist, no
+    snapshot is restorable, the manifest cannot be read, the selection cannot be asked for, or any
+    other explicit selection matches nothing. A quit at the conflict prompt keeps the sources already
     restored and ends normally.
     """
     dest = destination_to_read(config, config_path)
@@ -2611,11 +2621,14 @@ def do_restore(config, config_path, request: RestoreRequest):
 
     if not rows:
         # An explicit selection that matched nothing is a failed request, not a canceled one:
-        # exit non-zero so a caller cannot read it as a restore that happened to be empty.
+        # exit non-zero so a caller cannot read it as a restore that happened to be empty. A tag
+        # that neither the config nor any snapshot carries can only be mistyped, so it exits 2,
+        # as `backup run --tag` and `tags show` do for the same mistake.
         if request.all or request.source or request.tag:
             print(f'{red("safekeep:")} nothing selected, nothing restored', file=sys.stderr)
             explain_empty_selection(dest, manifest, date, request, config_path)
-            sys.exit(1)
+            known = tags_carried_anywhere(config, dest)
+            sys.exit(2 if any(tag not in known for tag in request.tag) else 1)
         print(f'{yellow("safekeep:")} nothing selected, nothing restored')
         return
 

@@ -579,6 +579,7 @@ def tags_show(
     A tag is a name given to sources in the config. Each source shows what the snapshot holds for it,
     or why a restore by this tag would skip it. The restore printed beneath runs as printed, into a
     scratch directory; where the snapshot holds the files but not the tag, it restores them by path.
+    A tag that neither the config nor the snapshot carries exits 2.
     """
     config_path, config, _ = loaded(ctx)
     if name is None:
@@ -665,6 +666,9 @@ def restore(
     it, with `.pre-restore` added to its name. `overwrite` replaces it and keeps nothing. `skip`
     leaves it. `newer` replaces it only where the snapshot's copy is newer. `ask` names each one and
     waits for `[y]es [N]o [a]ll [k]eep all [q]uit`.
+
+    A selection that matches nothing in the snapshot exits 1. A `--tag` that neither the config nor
+    any snapshot carries exits 2, since it can only be mistyped.
     """
     sources = (source or []) + (group or [])
     # Resolved before the --to check: with several configs and no -c, a rehearsal printed first would fail as printed.

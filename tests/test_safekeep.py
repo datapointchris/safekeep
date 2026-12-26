@@ -2072,16 +2072,25 @@ def test_restore_by_unknown_group_lists_the_sources_the_snapshot_has(tmp_path, s
 
 
 def test_restore_by_unknown_tag_says_which_tags_the_snapshot_has(tmp_path, source_tree):
-    """An explicit selection that matched nothing is a failed request, not a canceled one — so
-    it exits non-zero and names the tags the snapshot actually carries. 'nothing selected' alone
-    left no way to tell a typo from a tag added to the config after the snapshot was taken."""
+    """A tag that nothing carries is a mistyped request, so it exits 2 and names the tags the
+    snapshot does carry, which tells a typo from a tag added to the config after the snapshot."""
     restore, target = backup_and_restore(tmp_path, source_tree, '--tag', 'nope')
-    assert restore.returncode == 1
+    assert restore.returncode == 2
     assert 'nothing selected' in restore.stderr
     assert 'tags in this snapshot: docs' in plain(restore.stderr)
     assert not target.exists()
     compare = run_safekeep(*printed_after('compared with the config by:', restore.stderr))
     assert compare.returncode == 0, compare.stderr
+
+
+def test_restore_by_a_tag_added_to_the_config_after_the_snapshot_is_a_miss_not_a_typo(tmp_path, source_tree):
+    """The tag is real, the snapshot just predates it, so the request failed rather than was mistyped."""
+    dest = tmp_path / 'dest'
+    config_path = write_config(tmp_path, dest, back_up_paths=[{'path': str(source_tree / 'notes'), 'tags': ['docs']}])
+    assert run_safekeep('--config', str(config_path), 'backup', 'run').returncode == 0
+    write_config(tmp_path, dest, back_up_paths=[{'path': str(source_tree / 'notes'), 'tags': ['docs', 'later']}])
+    restore = run_safekeep('--config', str(config_path), 'restore', '--to', str(tmp_path / 'target'), '--tag', 'later')
+    assert restore.returncode == 1, restore.stderr
 
 
 def narrowed_after_full(tmp_path, source_tree):
