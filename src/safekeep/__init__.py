@@ -724,25 +724,20 @@ def git_ls_untracked(repo_path):
 
 
 def git_ls_ignored(repo_path, patterns):
-    """Get list of gitignored files matching patterns from a git repository.
+    """The gitignored files in a git repository that match any of the glob patterns.
 
-    Uses git ls-files --others (without --exclude-standard) and subtracts the
-    --exclude-standard set to get only ignored files, then filters to those
-    matching the given glob patterns.
+    `git ls-files --others --ignored --exclude-standard` lists exactly the untracked files the
+    repo's ignore rules exclude, and each is kept when its path or any one of its parts matches
+    a pattern.
     """
     try:
-        all_listed = run_git(repo_path, 'ls-files', '--others')
-        untracked_listed = run_git(repo_path, 'ls-files', '--others', '--exclude-standard')
+        listed = run_git(repo_path, 'ls-files', '--others', '--ignored', '--exclude-standard')
     except (subprocess.CalledProcessError, FileNotFoundError) as error:
         print(f'  {yellow("warning:")} could not list ignored files in {cyan(str(repo_path))}: {git_failure(error)}')
         return []
 
-    all_files = set(all_listed.strip().splitlines())
-    untracked_files = set(untracked_listed.strip().splitlines())
-    ignored_files = all_files - untracked_files
-
     matched = []
-    for rel_path in sorted(ignored_files):
+    for rel_path in sorted(set(listed.strip().splitlines())):
         if not rel_path:
             continue
         for pattern in patterns:
