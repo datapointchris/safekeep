@@ -10,10 +10,13 @@ import re
 import shlex
 import sys
 from dataclasses import dataclass
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import metadata as distribution_metadata
 from pathlib import Path
 from typing import TYPE_CHECKING
 from typing import Annotated
 from typing import Any
+from urllib.parse import urlparse
 
 import typer
 from pytermstyle import cyan
@@ -53,12 +56,31 @@ from safekeep import tool_version
 if TYPE_CHECKING:
     import pyselfupdate
 
-REPOSITORY = 'https://github.com/datapointchris/safekeep'
+
+def repository() -> str:
+    """The Repository URL pyproject.toml declares, read from the installed distribution's metadata.
+
+    Empty where safekeep is not installed, since then no metadata exists to read it from.
+    """
+    try:
+        project_urls = distribution_metadata('safekeep').get_all('Project-URL') or []
+    except PackageNotFoundError:
+        return ''
+    for entry in project_urls:
+        label, _, url = entry.partition(',')
+        if label.strip() == 'Repository':
+            return url.strip()
+    return ''
+
+
+def repository_owner() -> str:
+    """The account the repository lives under: the first segment of its URL's path."""
+    return urlparse(repository()).path.strip('/').partition('/')[0]
 
 
 def install_release_command(version: str) -> str:
     """The `uv tool install` that puts `version` back as a uv tool `safekeep update` can update."""
-    return f'uv tool install {shlex.quote(f"safekeep @ git+{REPOSITORY}@v{version}")}'
+    return f'uv tool install {shlex.quote(f"safekeep @ git+{repository()}@v{version}")}'
 
 
 def update_config() -> 'pyselfupdate.Config':
@@ -71,7 +93,7 @@ def update_config() -> 'pyselfupdate.Config':
     # 161ms → 105ms on `import safekeep.main`, 2026-11-16
     import pyselfupdate
 
-    return pyselfupdate.Config(tool='safekeep', owner='datapointchris')
+    return pyselfupdate.Config(tool='safekeep', owner=repository_owner())
 
 
 def on_a_terminal() -> bool:
@@ -781,9 +803,11 @@ def update(
         # pyselfupdate reads uv's receipt for a check as for an update, to learn where releases come from.
         refused = 'check for an update' if check_only else 'update itself'
         print(f'{red("safekeep:")} not installed as a uv tool, so it cannot {refused}', file=sys.stderr)
-        if re.fullmatch(r'\d+\.\d+\.\d+', version):
+        url = repository()
+        if url and re.fullmatch(r'\d+\.\d+\.\d+', version):
             print(f'  install this release: {cyan(install_release_command(version))}', file=sys.stderr)
-        print(f'  every way to install: {cyan(f"{REPOSITORY}#install")}', file=sys.stderr)
+        if url:
+            print(f'  every way to install: {cyan(f"{url}#install")}', file=sys.stderr)
         raise typer.Exit(1) from None
 
     run_update(update_config(), check_only=check_only, skip_changelog=skip_changelog)
