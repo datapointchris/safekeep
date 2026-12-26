@@ -348,6 +348,22 @@ def plural(count, noun):
 
 COLOR_CODE = re.compile(r'\x1b\[[0-9;]*m')
 
+# OSC up to its BEL or ST, CSI to its final byte, any other ESC sequence, then each C0 or C1 byte
+# but newline and tab. A manifest can come from another machine, or be edited by hand, and a
+# label, hostname or path printed as stored could set the clipboard, retitle the window or hide
+# the lines around it.
+CONTROL_SEQUENCE = re.compile(
+    r'\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]|[\x00-\x08\x0b-\x1f\x7f-\x9f]'
+)
+
+
+def strip_control_sequences(text):
+    """Text safekeep did not write, such as a manifest's, with nothing left in it a terminal would act on.
+
+    Applied where the text is printed, so the manifest keeps the value as it was written.
+    """
+    return CONTROL_SEQUENCE.sub('', str(text))
+
 
 def wrapped(text, indent='  ', hang=None):
     """`text` broken at spaces to fit the terminal's width, its first line after `indent` and the rest after `hang`.
@@ -1324,7 +1340,7 @@ def show_snapshot_list(dest, config_path, as_json=False):
         if not summary['restorable']:
             print(f'  {bold(name)}  {yellow(f"{manifest_problem(snapshot_dir)}, so safekeep can neither read nor restore it")}')
             continue
-        host = summary['host'] or '?'
+        host = strip_control_sequences(summary['host'] or '?')
         sizes = (
             f'{human_size(summary["bytes"]):>9}  {counted(summary["files"], "file", 6)}  {counted(summary["source_count"], "source", 2)}'
         )
@@ -1336,7 +1352,7 @@ def show_snapshot_list(dest, config_path, as_json=False):
         # one of them is not at the left. On a terminal only, because a redirected run has no
         # width to fit and loses data if one is assumed. clip measures uncolored text, which is
         # what `cells` is for. Where too little room is left to read it, it goes on the next line.
-        label = summary['label']
+        label = strip_control_sequences(summary['label'] or '')
         if label and label_goes_beneath(label, len(cells) + 4):
             row += '\n' + LABEL_INDENT + green(clip_to_terminal(label, len(LABEL_INDENT)))
         elif label:
@@ -1374,19 +1390,20 @@ def show_snapshot_record(dest, date, config_path, as_json=False):
             }
         )
         return
-    print(f'{snapshot_dir.name}   {manifest.get("hostname", "?")}   {manifest.get("created", "?")}')
-    print(f'config: {manifest.get("config_name", "?")}   home: {manifest.get("home", "?")}')
+    shown = strip_control_sequences
+    print(f'{snapshot_dir.name}   {shown(manifest.get("hostname", "?"))}   {shown(manifest.get("created", "?"))}')
+    print(f'config: {shown(manifest.get("config_name", "?"))}   home: {shown(manifest.get("home", "?"))}')
     if manifest.get('label'):
-        print(f'label: {manifest["label"]}')
+        print(f'label: {shown(manifest["label"])}')
     if manifest.get('narrowed_to'):
-        print(f'narrowed to: {narrowing_flags(manifest["narrowed_to"])}, so it holds only the sources that matched')
+        print(f'narrowed to: {shown(narrowing_flags(manifest["narrowed_to"]))}, so it holds only the sources that matched')
     # Named because it is what says whether this destination can hard-link at all. A run of
     # snapshots all copied in full means every one of them costs its full size.
-    print(f'unchanged files: {link_verdict(manifest.get("linked_from"))}')
+    print(f'unchanged files: {shown(link_verdict(manifest.get("linked_from")))}')
     print()
     for row in source_rows(manifest.get('groups', [])):
-        tags = ' '.join(row['tags'])
-        print(f'  {kinds_label(row["kinds"]):<14} {row["source"]}')
+        tags = shown(' '.join(row['tags']))
+        print(f'  {kinds_label(row["kinds"]):<14} {shown(row["source"])}')
         print(f'  {"":<14} {plural(row["files"], "file")}, {human_size(row["bytes"])}  {tags}')
     skipped = manifest.get('skipped_large', [])
     if skipped:
@@ -1396,7 +1413,7 @@ def show_snapshot_record(dest, date, config_path, as_json=False):
     if warnings:
         print()
         for warning in warnings:
-            print(f'  config warning: {warning}')
+            print(f'  config warning: {shown(warning)}')
 
 
 def backed_up_sources(config):
@@ -1526,11 +1543,12 @@ def is_at_or_beneath(path, root):
 
 
 def tilde(source):
-    """A source with this machine's home abbreviated, since that prefix is on nearly every row."""
+    """A source as printed: this machine's home abbreviated, since that prefix is on nearly every
+    row, and control sequences stripped, since the path may have been read from a manifest."""
     home = str(Path.home())
     if home != '/' and is_at_or_beneath(source, home):
-        return '~' + source[len(home) :]
-    return source
+        source = '~' + source[len(home) :]
+    return strip_control_sequences(source)
 
 
 def print_tag_sources(config_path, dest, snapshot_dir):
@@ -1594,7 +1612,7 @@ def show_tag_list(config, config_path, from_date: str | None, as_json: bool):
         else:
             shortfall = f'  {yellow("skips " + plural(skipped, "source"))}' if skipped else ''
             sizes = f'{sized_total(rows)}{shortfall}'
-        print(f'  {green(f"{tag:<{width}}")}  {plural(len(rows), "source"):<12}{sizes}'.rstrip())
+        print(f'  {green(f"{strip_control_sequences(tag):<{width}}")}  {plural(len(rows), "source"):<12}{sizes}'.rstrip())
 
     # Counted in the snapshot, because its tags are the ones a restore selects on.
     held = snapshot_sources(read_manifest(snapshot_dir)) if snapshot_dir else {}
@@ -1613,7 +1631,7 @@ def show_tag(config, config_path, name: str, from_date: str | None, as_json: boo
         snapshot = f' or snapshot {cyan(snapshot_dir.name)}' if snapshot_dir else ''
         print(f'{red("safekeep:")} no tag {yellow(name)} in config {cyan(config_handle(config_path))}{snapshot}', file=sys.stderr)
         if index:
-            print(f'  tags: {green(", ".join(sorted(index)))}', file=sys.stderr)
+            print(f'  tags: {green(strip_control_sequences(", ".join(sorted(index))))}', file=sys.stderr)
         sys.exit(2)
 
     if as_json:
@@ -1834,9 +1852,11 @@ def show_files(config, config_path, missing: bool, from_date: str | None, as_jso
         held = [row for row in rows if row['snapshot'] == snapshot_dir.name]
         if not held:
             continue
-        heading = f'{snapshot_dir.name}  {manifest.get("hostname", "?")}'
-        label = f'  {green(clip_to_terminal(manifest["label"], len(heading) + 4))}' if manifest.get('label') else ''
-        print(f'\n  {bold(snapshot_dir.name)}  {cyan(manifest.get("hostname", "?"))}{label}')
+        host = strip_control_sequences(manifest.get('hostname', '?'))
+        heading = f'{snapshot_dir.name}  {host}'
+        stored_label = strip_control_sequences(manifest.get('label') or '')
+        label = f'  {green(clip_to_terminal(stored_label, len(heading) + 4))}' if stored_label else ''
+        print(f'\n  {bold(snapshot_dir.name)}  {cyan(host)}{label}')
         for row in held:
             note = '' if row['here'] or missing else f'  {yellow("not on this machine")}'
             print(f'    {human_size(row["bytes"]):>9}  {tilde(row["path"])}{note}')
@@ -1864,7 +1884,7 @@ def fzf_cell(text):
     A picker row is split on tabs, so a label holding one would shift every field after it and
     a selection would be read out of the wrong column. Newlines would split the row outright.
     """
-    return ' '.join(text.split()) if text else ''
+    return ' '.join(strip_control_sequences(text).split()) if text else ''
 
 
 def fzf(lines, args):
@@ -2278,6 +2298,7 @@ def ask_about_conflicts(conflicts, decision):
 
 def restore_file_line(name, entry, kind, on_conflict: ConflictPolicy):
     """One restored file, said in terms of what it did to the target."""
+    name = strip_control_sequences(name)
     label = f'  {cyan(kind)}' if kind else ''
     if entry is None or not entry['existed']:
         return f'{green("+")} {name}{label}'
@@ -2515,7 +2536,8 @@ def explain_empty_selection(dest, manifest, date, request: RestoreRequest, confi
         available = sorted(set(carried))
         compare = f'{safekeep_for(config_path)} tags list --from {date}'
         print(f'  no source in {cyan(date)} carries {yellow(", ".join(request.tag))}', file=sys.stderr)
-        print(f'  tags in this snapshot: {green(", ".join(available)) if available else yellow("none")}', file=sys.stderr)
+        carried_tags = strip_control_sequences(', '.join(available))
+        print(f'  tags in this snapshot: {green(carried_tags) if available else yellow("none")}', file=sys.stderr)
         print_hint('a snapshot carries the tags its config had that day, compared with the config by:', compare, file=sys.stderr)
     if request.source:
         needles = yellow(', '.join(request.source))
@@ -2611,7 +2633,7 @@ def do_restore(config, config_path, request: RestoreRequest):
             home_then, home_now = manifest.get('home'), str(Path.home())
             for row in source_rows(manifest.get('groups', [])):
                 source = tilde(remap_home(row['source'], home_then, home_now))
-                tags = f'  {green(" ".join(row["tags"]))}' if row['tags'] else ''
+                tags = f'  {green(strip_control_sequences(" ".join(row["tags"])))}' if row['tags'] else ''
                 print(f'  {kinds_label(row["kinds"]):<20} {source}{tags}', file=sys.stderr)
             sys.exit(1)
         require_fzf()
@@ -2642,12 +2664,13 @@ def do_restore(config, config_path, request: RestoreRequest):
     # A date says when a snapshot was taken and nothing about why, which is the question being
     # answered when an older one is picked on purpose.
     if manifest.get('label'):
-        print(f'  labeled {green(manifest["label"])}')
+        print(f'  labeled {green(strip_control_sequences(manifest["label"]))}')
     narrowed_to = manifest.get('narrowed_to')
     if narrowed_to:
-        print(f'  taken by a run narrowed to {yellow(narrowing_flags(narrowed_to))}, so it holds only the sources that matched')
+        narrowing = strip_control_sequences(narrowing_flags(narrowed_to))
+        print(f'  taken by a run narrowed to {yellow(narrowing)}, so it holds only the sources that matched')
     if manifest_home and manifest_home != target_home:
-        print(f'  remapping {cyan(manifest_home)} -> {cyan(target_home)}')
+        print(f'  remapping {cyan(strip_control_sequences(manifest_home))} -> {cyan(target_home)}')
     if request.on_conflict.snapshot_wins and not request.dry_run:
         # Named because it is the whole reason a restore takes as long as it does, and an
         # unexplained wait reads as a hang. The other two modes skip on mtime and are quick.
@@ -3154,7 +3177,7 @@ def do_backup(config, config_path, warnings, request: BackupRequest):
     # Read back off the merged manifest rather than off the request, so a run that passed no --label
     # still reports the label an earlier run in the same second left on this snapshot.
     if written.get('label'):
-        print(f'  labeled {green(written["label"])}')
+        print(f'  labeled {green(strip_control_sequences(written["label"]))}')
 
 
 def init_config(name):

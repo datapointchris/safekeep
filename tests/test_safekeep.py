@@ -765,6 +765,13 @@ def test_a_label_says_why_the_backup_was_taken(tmp_path, source_tree):
     assert manifest['label'] == 'before moving wsl instance'
 
 
+def test_text_from_a_manifest_is_printed_with_no_sequence_a_terminal_would_act_on():
+    """A manifest can be written on another machine or by hand. OSC 52 sets the clipboard, CSI 2J
+    clears the screen, and a bare C1 CSI does what ESC [ does; newline and tab stay."""
+    stored = 'before\x1b]52;c;ZWNobyBoaQ==\x07 the\x1b[2J move\x9b31m\x1b(B\x00\r\tdone\n'
+    assert safekeep.strip_control_sequences(stored) == 'before the move\tdone\n'
+
+
 def test_a_backup_without_a_label_records_none(tmp_path, source_tree):
     """Absent rather than empty: nothing reads the key, so a snapshot that was never labeled
     should not claim a field it has no answer for."""
