@@ -822,10 +822,9 @@ def survey_tree(root, excludes, max_size_mb):
             dir_mode = current.stat().st_mode & 0o777
         except OSError:
             dir_mode = DEFAULT_DIR_MODE
-        # The source's own directory is recorded like any other. Excluding it meant a restore
-        # created ~/.ssh and ~/.config/gnupg at the 0755 default, and gpg refuses a homedir
-        # anyone can read -- the one mode in the tree that most had to survive was the one
-        # nothing wrote down.
+        # The source's own directory is recorded like any other. Without its mode, a restore
+        # creates ~/.ssh or ~/.config/gnupg at the 0755 default, and gpg refuses a homedir
+        # anyone can read.
         if dir_mode != DEFAULT_DIR_MODE:
             survey['modes'][snapshot_rel(current)] = f'{dir_mode:04o}'
 
@@ -1211,7 +1210,7 @@ def source_rows(groups):
 
     A repo contributes an untracked group and an ignored group over one subtree, so restoring
     per group would rsync it twice; they are disjoint file sets, so their counts sum. Offering
-    the two separately was a lie besides, since selecting either restored both.
+    the two separately would also be false, since selecting either restores both.
 
     Sorted by path because that is the order the eye can scan a picker of thirty sources in —
     manifest order is config order, which is only meaningful to whoever wrote the config.
@@ -2178,8 +2177,8 @@ def stored_paths(snapshot_dir, source, unreadable=None):
 
     This list is what the restore reports, compares against the target, and reapplies modes to.
     The target's own tree can answer none of those: a repo whose untracked files are being
-    restored has a whole working tree beside them that no snapshot ever recorded, and walking
-    that is how a restore of two hundred files came to chmod eleven thousand paths.
+    restored has a whole working tree beside them that no snapshot ever recorded. Walking that
+    tree would chmod every file in it, for a restore of a few untracked ones.
 
     Each directory the walk cannot list is appended to `unreadable` when a caller passes one.
     """
@@ -2414,7 +2413,7 @@ def apply_modes(manifest, entries, dry_run):
     only to paths this restore created. A path that was already at the target and has no
     recorded mode is left alone — nothing about it was ever in the snapshot, so the default
     would be a guess, and the guess strips the executable bit off files the restore never
-    touched. That is what chmodded a whole git working tree when this walked the target.
+    touched, across a whole git working tree when the target is one.
 
     Files before directories, deepest first, so a directory restored to 0500 cannot lock the
     pass out of the paths beneath it.
