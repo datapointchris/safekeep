@@ -1,4 +1,4 @@
-# forge-toolchain: 76
+# forge-toolchain: 79
 fail_fast: true
 default_stages: [pre-commit]
 repos:
@@ -290,8 +290,9 @@ repos:
   # pytest in a `test` group that a plain `uv run` leaves out. --all-packages,
   # because under a workspace root that is itself a built package, `uv run`
   # installs the root alone, and mypy reads each member's imports as missing.
-  # The probe takes the same flags, because `uv run` syncs exactly, and a probe
-  # without them would uninstall what the check then installs again.
+  # The probe takes the same flags, because a probe without them installs no
+  # extra or group. Where mypy sits in one, it would then read mypy as absent,
+  # and nothing would be type-checked.
   #
   # mypy's own stub installer stays off. It runs `python -m pip`, and a uv
   # environment holds no pip. A repo declares its typeshed stubs in a group.
