@@ -161,10 +161,9 @@ def tool_version() -> str:
     """This build's version, or 'unknown' when running from a source checkout.
 
     Read from the installed distribution metadata rather than a constant in this
-    file, so there is one version and semantic-release owns it. A source checkout
+    file, so there is one version and the release tag sets it. A source checkout
     that was never installed has no metadata, and says so instead of inventing a
-    number -- release.md is explicit that a version string can never be used to
-    tell a release from a dev build.
+    number, because no version string can tell a release from a dev build.
     """
     try:
         return installed_version('safekeep')

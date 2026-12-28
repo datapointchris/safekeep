@@ -3043,7 +3043,7 @@ def test_version_flag_prints_the_running_version():
 
 
 def test_version_is_read_from_the_installed_metadata():
-    """Not a constant in the source. semantic-release writes pyproject, and a second
-    copy in the module would be the one that goes stale."""
+    """Not a constant in the source. The release tag is the version, and a copy in
+    the module would be the one that goes stale."""
     assert safekeep.tool_version() != 'unknown', 'the test environment installs safekeep'
     assert 'safekeep' not in safekeep.tool_version()
