@@ -755,7 +755,7 @@ def config_show(ctx: typer.Context, as_json: JsonOption = False) -> None:
     ),
 )
 def config_edit(ctx: typer.Context) -> None:
-    """Open the config in $VISUAL or $EDITOR, then check it.
+    """Open the config in $VISUAL, else $EDITOR, else vi, then check it.
 
     After the editor closes, the config is read again. An error or a warning in it is named then,
     rather than at the next backup, and a clean read counts its paths and git repos.

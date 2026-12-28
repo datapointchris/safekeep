@@ -3270,7 +3270,7 @@ def init_config(name):
 
 
 def edit_config(config_path):
-    """Open a config in $VISUAL or $EDITOR, then read it back.
+    """Open a config in $VISUAL, else $EDITOR, else vi, then read it back.
 
     Reading it back is the point. load_config is fatal on a rename or a parse error, so the edit
     that introduced one is reported while the file is still in hand rather than at the start of
@@ -3278,15 +3278,10 @@ def edit_config(config_path):
     and the check then describes the file as it was, unless it is configured to wait
     (EDITOR="code --wait").
     """
-    editor = os.environ.get('VISUAL') or os.environ.get('EDITOR')
-    if not editor:
-        print(f'{red("safekeep:")} no editor set — set {yellow("$VISUAL")} or {yellow("$EDITOR")}', file=sys.stderr)
-        print(f'  the file is at {cyan(str(config_path))}', file=sys.stderr)
-        sys.exit(1)
-
-    # An editor may carry arguments ("code --wait", "emacsclient -nw"), so it is split rather
-    # than run as one word, and the binary resolved to a full path.
-    parts = shlex.split(editor)
+    # A blank variable is skipped. An editor may carry arguments ("code --wait", "emacsclient -nw"),
+    # so the value is split on whitespace and run without a shell, its binary resolved to a full path.
+    # vi is the fallback because POSIX requires it, so it is the one editor a machine can be assumed to have.
+    parts = next((words for words in (os.environ.get(name, '').split() for name in ('VISUAL', 'EDITOR')) if words), ['vi'])
     binary = shutil.which(parts[0])
     if binary is None:
         print(f'{red("safekeep:")} editor not found: {yellow(parts[0])}', file=sys.stderr)

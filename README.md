@@ -66,7 +66,8 @@ safekeep restore --to ~/.cache/safekeep/rehearsal --all   # proves it restores, 
 A config that already exists is left alone, and the refusal names `config edit` instead.
 `safekeep config example` prints the same file without writing it.
 
-`config edit` opens `$VISUAL` or `$EDITOR` and checks the file when the editor exits. A GUI editor
+`config edit` opens `$VISUAL`, else `$EDITOR`, else `vi`, and checks the file when the editor
+exits. A blank variable counts as unset, and the value is split on whitespace. A GUI editor
 returns at once, so the check reads the file as it was unless the editor waits
 (`EDITOR="code --wait"`).
 

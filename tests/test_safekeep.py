@@ -1910,15 +1910,22 @@ def test_config_edit_reports_an_edit_that_broke_the_file(tmp_path, source_tree):
     assert result.returncode == 1
 
 
-def test_config_edit_without_an_editor_names_the_variables_and_the_file(tmp_path, source_tree):
+def test_config_edit_with_no_editor_set_opens_vi(tmp_path, source_tree):
+    """A blank $VISUAL counts as unset, and with no $EDITOR either the config opens in vi."""
     dest = tmp_path / 'dest'
     config_path = write_config(tmp_path, dest, back_up_paths=paths(source_tree / 'notes'))
-    env = {key: value for key, value in os.environ.items() if key not in ('EDITOR', 'VISUAL')}
+    edited = f'back_up_to = "{dest}"\n'
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    vi = bin_dir / 'vi'
+    vi.write_text(f'#!{sys.executable}\nimport pathlib\nimport sys\n\npathlib.Path(sys.argv[1]).write_text({edited!r})\n')
+    vi.chmod(0o755)
+    env = {key: value for key, value in os.environ.items() if key != 'EDITOR'}
+    env.update(VISUAL='  ', PATH=f'{bin_dir}{os.pathsep}{env["PATH"]}')
 
     result = run_safekeep('--config', str(config_path), 'config', 'edit', env=env)
-    assert result.returncode == 1
-    assert '$EDITOR' in result.stderr
-    assert str(config_path) in plain(result.stderr), 'the fallback is editing it by hand'
+    assert result.returncode == 0, result.stderr
+    assert config_path.read_text() == edited
 
 
 # --- restore --------------------------------------------------------------------------
