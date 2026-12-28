@@ -287,7 +287,7 @@ safekeep files list --missing         # what the snapshots hold that this machin
 ```bash
 task setup      # the virtualenv, from uv.lock
 task test       # pytest
-task lint       # ruff, mypy and bandit, writing nothing
+task lint       # ruff and mypy, writing nothing
 task format     # ruff format and autofix
 ```
 

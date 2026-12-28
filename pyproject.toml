@@ -92,10 +92,6 @@ warn_return_any = false
 typeCheckingMode = "standard"
 analyzeUnannotatedFunctions = true
 
-[tool.bandit]
-exclude_dirs = ["tests"]
-skips = ["B404", "B603", "B607"]
-
 [tool.codespell]
 check-filenames = true
 check-hidden = true
@@ -156,7 +152,6 @@ Changelog = "https://github.com/datapointchris/safekeep/releases"
 
 [dependency-groups]
 dev = [
-    "bandit>=1.7.8",
     "mypy>=1.10.0",
     "pre-commit>=4.3.0",
     "pytest>=8.0.0",

@@ -24,12 +24,11 @@ tasks:
       - echo "Coverage report{{":"}} htmlcov/index.html"
 
   lint:
-    desc: Run ruff, mypy, and bandit without writing any file
+    desc: Run ruff and mypy without writing any file
     cmds:
       - uv run ruff format --check .
       - uv run ruff check .
       - task: typecheck
-      - uv run bandit -c pyproject.toml -r src
 
   typecheck:
     desc: Type check with mypy

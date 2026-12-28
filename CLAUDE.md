@@ -143,4 +143,4 @@ fatal, because ignoring it would shrink the backup without a word.
 ## Release
 
 python-semantic-release cuts releases from conventional commits on `main`. `task test` runs the
-suite, `task lint` runs ruff, mypy and bandit, and `task setup` makes a fresh worktree runnable.
+suite, `task lint` runs ruff and mypy, and `task setup` makes a fresh worktree runnable.
