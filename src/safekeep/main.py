@@ -6,11 +6,12 @@ usage error. Each command here is a thin wrapper: it resolves the config and han
 fails the type check rather than a run.
 """
 
-import re
+import json
 import shlex
 import sys
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError
+from importlib.metadata import distribution
 from importlib.metadata import metadata as distribution_metadata
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -76,6 +77,20 @@ def repository() -> str:
 def repository_owner() -> str:
     """The account the repository lives under: the first segment of its URL's path."""
     return urlparse(repository()).path.strip('/').partition('/')[0]
+
+
+def installed_from_release_tag(version: str) -> bool:
+    """Whether the installer recorded this build as coming from `version`'s release tag.
+
+    The installer's direct_url.json names the git revision it was asked for. A version string
+    cannot say this, because a build from a branch past a tag is also valid semver.
+    """
+    try:
+        recorded = json.loads(distribution('safekeep').read_text('direct_url.json') or '{}')
+    except (PackageNotFoundError, json.JSONDecodeError):
+        return False
+    vcs_info = recorded.get('vcs_info') if isinstance(recorded, dict) else None
+    return isinstance(vcs_info, dict) and vcs_info.get('requested_revision') == f'v{version}'
 
 
 def install_release_command(version: str) -> str:
@@ -808,7 +823,7 @@ def update(
         refused = 'check for an update' if check_only else 'update itself'
         print(f'{red("safekeep:")} not installed as a uv tool, so it cannot {refused}', file=sys.stderr)
         url = repository()
-        if url and re.fullmatch(r'\d+\.\d+\.\d+', version):
+        if url and installed_from_release_tag(version):
             print(f'  install this release: {cyan(install_release_command(version))}', file=sys.stderr)
         if url:
             print(f'  every way to install: {cyan(f"{url}#install")}', file=sys.stderr)
