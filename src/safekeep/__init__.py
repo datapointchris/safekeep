@@ -560,6 +560,12 @@ def resolve_config(name, typed=()):
     sys.exit(2)
 
 
+def exit_naming_config_edit(config_path) -> NoReturn:
+    """End a config that cannot load with the command that opens it, which skips loading it."""
+    print(f'  fix it: {cyan(f"{safekeep_for(config_path)} config edit")}', file=sys.stderr)
+    sys.exit(1)
+
+
 def load_config(config_path):
     """Load a config, returning (config, warnings).
 
@@ -571,7 +577,7 @@ def load_config(config_path):
             config = tomllib.load(f)
     except tomllib.TOMLDecodeError as e:
         print(f'{red("safekeep:")} {cyan(str(config_path))} is not valid TOML — {e}', file=sys.stderr)
-        sys.exit(1)
+        exit_naming_config_edit(config_path)
 
     # Renames are reported before missing keys: an old config is missing the required key
     # *because* it was renamed, and "back_up_to is missing" is the least useful way to say so.
@@ -579,14 +585,13 @@ def load_config(config_path):
     if renamed:
         for key in renamed:
             print(f'{red("safekeep:")} config key {yellow(repr(key))} was renamed: {RENAMED_KEYS[key]}', file=sys.stderr)
-        print(f'  edit {cyan(str(config_path))}, then re-run', file=sys.stderr)
-        sys.exit(1)
+        exit_naming_config_edit(config_path)
 
     missing = REQUIRED_KEYS - set(config.keys())
     if missing:
         for key in sorted(missing):
             print(f'{red("safekeep:")} config missing required key {yellow(repr(key))}: {cyan(str(config_path))}', file=sys.stderr)
-        sys.exit(1)
+        exit_naming_config_edit(config_path)
 
     warnings = []
     for key in sorted(set(config.keys()) - VALID_KEYS):
