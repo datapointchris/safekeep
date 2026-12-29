@@ -265,7 +265,8 @@ manifest recorded are applied after the copy, so a `0600` key comes back `0600`.
 
 Without `--from`, a restore reads the newest snapshot. Where a narrowed backup took that one, the
 restore brings back what it holds of the selection. It then prints a restore for each missing
-source, from the newest snapshot holding it.
+source, from the newest snapshot holding it, and exits 1, because it restored only part of what
+was asked.
 
 ## A new machine needs only the drive
 

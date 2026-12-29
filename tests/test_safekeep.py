@@ -2201,7 +2201,8 @@ def test_restore_all_from_a_narrowed_newest_snapshot_prints_the_restore_of_what_
     config_path, full = narrowed_after_full(tmp_path, source_tree)
     target = tmp_path / 'target'
     restored = run_safekeep('--config', str(config_path), 'restore', '--to', str(target), '--all')
-    assert restored.returncode == 0, restored.stderr
+    assert restored.returncode == 1, 'a restore of part of --all is not a clean one'
+    assert (target / safekeep.snapshot_rel(source_tree / 'solo.conf')).exists()
     assert not (target / safekeep.snapshot_rel(source_tree / 'notes')).exists()
 
     rest = printed_after('the newest snapshot holding it:', restored.stdout)
@@ -2222,7 +2223,7 @@ def test_each_source_a_narrowed_snapshot_lacks_comes_from_the_newest_snapshot_ho
 
     target = tmp_path / 'target'
     restored = run_safekeep('--config', str(config_path), 'restore', '--to', str(target), '--all')
-    assert restored.returncode == 0, restored.stderr
+    assert restored.returncode == 1, restored.stderr
     offered = [line for line in restored.stdout.splitlines() if 'it lacks from' in line]
     assert len(offered) == 1, offered
     rest = printed_after('the newest snapshot holding it:', restored.stdout)
@@ -2269,7 +2270,7 @@ def test_the_restore_of_what_a_narrowed_snapshot_lacks_leaves_out_a_source_its_p
 
     target = tmp_path / 'target'
     restored = run_safekeep('--config', str(config_path), 'restore', '--to', str(target), '--all')
-    assert restored.returncode == 0, restored.stderr
+    assert restored.returncode == 1, restored.stderr
     rest = printed_after('the newest snapshot holding it:', restored.stdout)
     assert run_safekeep(*rest).returncode == 0
     assert (target / safekeep.snapshot_rel(source_tree / 'notes') / 'plain.md').exists()
@@ -2311,7 +2312,7 @@ def test_a_tag_restore_from_a_narrowed_snapshot_prints_the_restore_of_the_tagged
 
     target = tmp_path / 'target'
     restored = run_safekeep('--config', str(config_path), 'restore', '--to', str(target), '--tag', 'secrets')
-    assert restored.returncode == 0, restored.stderr
+    assert restored.returncode == 1, restored.stderr
     rest = printed_after('the newest snapshot holding it:', restored.stdout)
     assert rest[rest.index('--from') + 1] == full
     assert run_safekeep(*rest).returncode == 0
@@ -2350,7 +2351,7 @@ def test_a_narrowed_snapshot_written_before_the_record_does_not_end_the_walk(tmp
 
     target = tmp_path / 'target'
     restored = run_safekeep('--config', str(config_path), 'restore', '--to', str(target), '--all')
-    assert restored.returncode == 0, restored.stderr
+    assert restored.returncode == 1, restored.stderr
     assert 'snapshots from 2021-01-01 back' in restored.stdout
     rest = printed_after('the newest snapshot holding it:', restored.stdout)
     assert rest[rest.index('--from') + 1] == full
@@ -2370,7 +2371,7 @@ def test_a_full_snapshot_ends_the_walk_so_a_source_dropped_before_it_is_not_offe
     run_safekeep('--config', str(config_path), 'backup', 'run', '--tag', 'secrets')
 
     restored = run_safekeep('--config', str(config_path), 'restore', '--to', str(tmp_path / 'target'), '--all')
-    assert restored.returncode == 0, restored.stderr
+    assert restored.returncode == 1, restored.stderr
     offered = [line for line in restored.stdout.splitlines() if 'it lacks from' in line]
     assert len(offered) == 1 and full in offered[0], offered
     assert 'linked.conf' not in restored.stdout
@@ -2403,6 +2404,15 @@ def test_tags_show_offers_the_older_snapshot_that_carries_a_tag_a_narrowed_run_l
     restore = printed_after('restore by the tag from the newest snapshot that carries it:', shown.stdout)
     assert restore[restore.index('--from') + 1] == full
     assert run_safekeep(*restore, '-n').returncode == 0
+
+    # The listing sized against the narrowed snapshot says so, and offers the full one to list against.
+    listed = run_safekeep('--config', str(config_path), 'tags', 'list', '--json')
+    assert {tag['narrowed_to']['tags'][0] for tag in json.loads(listed.stdout)} == {'secrets'}
+    every_tag = printed_after(
+        'the tags of every source, from the newest full snapshot:', run_safekeep('--config', str(config_path), 'tags', 'list').stdout
+    )
+    assert every_tag[every_tag.index('--from') + 1] == full
+    assert run_safekeep(*every_tag).returncode == 0
 
 
 def test_tags_show_offers_the_older_snapshot_holding_a_tags_sources_untagged_after_a_narrowed_run(tmp_path, source_tree):

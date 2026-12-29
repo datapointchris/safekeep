@@ -1598,47 +1598,79 @@ def tilde(source):
     return strip_control_sequences(source)
 
 
-def print_tag_sources(config_path, dest, snapshot_dir):
-    """Name the two sides a tag listing is read from, since a tag can be on either alone."""
+def print_tag_sources(config_path, dest, snapshot_dir, manifest):
+    """Name the two sides a tag listing is read from, since a tag can be on either alone.
+
+    A snapshot a narrowed run took holds only the sources that matched, so its sizes and its tags
+    cover part of what the drive holds, and the listing says so beneath the snapshot's name.
+    """
     config = f'config {cyan(config_handle(config_path))}'
     # Two lines each, so the variable names stay on the first and the explanation fits 80 columns.
     if snapshot_dir is None:
         print(f'  from {config}. No snapshots at {cyan(str(dest))} yet,')
         print('  so a restore by tag has nothing to read')
-    else:
-        print(f'  from {config} and snapshot {cyan(snapshot_dir.name)}')
-        print("  a restore by tag reads the snapshot's tags")
+        return
+    print(f'  from {config} and snapshot {cyan(snapshot_dir.name)}')
+    print("  a restore by tag reads the snapshot's tags")
+    narrowed_to = manifest.get('narrowed_to')
+    if narrowed_to:
+        narrowing = strip_control_sequences(narrowing_flags(narrowed_to))
+        print(f'  taken by a run narrowed to {yellow(narrowing)}, so it holds only the sources that matched')
+
+
+def newest_full_snapshot_before(dest, snapshot_dir):
+    """The newest snapshot older than `snapshot_dir` that its run recorded as full, or None.
+
+    A manifest without narrowed_to predates the record and a narrowed run may have taken it, so
+    it is passed over rather than offered as full.
+    """
+    for older_dir in snapshot_dirs(dest):
+        if older_dir.name >= snapshot_dir.name:
+            continue
+        older = read_manifest(older_dir)
+        if older is not None and 'narrowed_to' in older and older['narrowed_to'] is None:
+            return older_dir.name
+    return None
 
 
 def resolve_tag_index(config, config_path, from_date: str | None):
-    """The tag index, and the two things a listing has to name beside it.
+    """The tag index, and the three things a listing has to name beside it.
 
     Both verbs read the config and one snapshot together, and both report which snapshot they
-    sized against — so the resolution is here rather than duplicated in each.
+    sized against and whether a narrowed run took it — so the resolution is here rather than
+    duplicated in each.
     """
     dest = destination_to_read(config, config_path)
     snapshot_dir, manifest = snapshot_to_size_against(dest, from_date, config_path)
-    return tag_index(config, snapshot_sources(manifest)), dest, snapshot_dir
+    return tag_index(config, snapshot_sources(manifest)), dest, snapshot_dir, manifest
 
 
-def tag_record(name, rows, snapshot_dir):
-    """One tag as --json reports it: its sources, sized against the snapshot named beside them."""
+def tag_record(name, rows, snapshot_dir, manifest):
+    """One tag as --json reports it: its sources, sized against the snapshot named beside them.
+
+    narrowed_to is the snapshot's, as `snapshots list --json` gives it, because a narrowed
+    snapshot sizes only the sources its run selected.
+    """
     return {
         'tag': name,
         'snapshot': snapshot_dir.name if snapshot_dir else None,
+        'narrowed_to': manifest.get('narrowed_to') if manifest else None,
         'sources': [row | {'note': row['note'] or None} for row in rows],
     }
 
 
 def show_tag_list(config, config_path, from_date: str | None, as_json: bool):
     """List the tags a restore can select on, and what each would bring back."""
-    index, dest, snapshot_dir = resolve_tag_index(config, config_path, from_date)
+    index, dest, snapshot_dir, manifest = resolve_tag_index(config, config_path, from_date)
     if as_json:
-        print_json([tag_record(name, index[name], snapshot_dir) for name in sorted(index)])
+        print_json([tag_record(name, index[name], snapshot_dir, manifest) for name in sorted(index)])
         return
 
     print(f'{bold("safekeep:")} {plural(len(index), "tag")}')
-    print_tag_sources(config_path, dest, snapshot_dir)
+    print_tag_sources(config_path, dest, snapshot_dir, manifest)
+    full = newest_full_snapshot_before(dest, snapshot_dir) if manifest and manifest.get('narrowed_to') else None
+    if full:
+        print_hint('the tags of every source, from the newest full snapshot:', f'{safekeep_for(config_path)} tags list --from {full}')
 
     if not index:
         print(f'\n  tag the sources and a restore can select them: {cyan(f"{safekeep_for(config_path)} config edit")}')
@@ -1662,7 +1694,7 @@ def show_tag_list(config, config_path, from_date: str | None, as_json: bool):
         print(f'  {green(f"{strip_control_sequences(tag):<{width}}")}  {plural(len(rows), "source"):<12}{sizes}'.rstrip())
 
     # Counted in the snapshot, because its tags are the ones a restore selects on.
-    held = snapshot_sources(read_manifest(snapshot_dir)) if snapshot_dir else {}
+    held = snapshot_sources(manifest)
     untagged = [source for source, stored in held.items() if not stored['tags']]
     if untagged:
         reach = f'only {cyan("--all")} or {cyan("--source")} restores them'
@@ -1672,7 +1704,7 @@ def show_tag_list(config, config_path, from_date: str | None, as_json: bool):
 
 def show_tag(config, config_path, name: str, from_date: str | None, as_json: bool):
     """Show the sources one tag covers, and the restore that would bring them back."""
-    index, dest, snapshot_dir = resolve_tag_index(config, config_path, from_date)
+    index, dest, snapshot_dir, manifest = resolve_tag_index(config, config_path, from_date)
     rows = index.get(name)
     if not rows:
         snapshot = f' or snapshot {cyan(snapshot_dir.name)}' if snapshot_dir else ''
@@ -1682,11 +1714,11 @@ def show_tag(config, config_path, name: str, from_date: str | None, as_json: boo
         sys.exit(2)
 
     if as_json:
-        print_json(tag_record(name, rows, snapshot_dir))
+        print_json(tag_record(name, rows, snapshot_dir, manifest))
         return
 
     print(f'{bold("safekeep:")} tag {green(name)} covers {bold(plural(len(rows), "source"))}')
-    print_tag_sources(config_path, dest, snapshot_dir)
+    print_tag_sources(config_path, dest, snapshot_dir, manifest)
     print()
 
     width = max(len(tilde(row['source'])) for row in rows)
@@ -2642,8 +2674,9 @@ def do_restore(config, config_path, request: RestoreRequest):
     Exits 2 when `--on-conflict ask` cannot prompt, or when a `--tag` matches nothing and neither
     the config nor any snapshot carries it. Exits 1 when the destination does not exist, no
     snapshot is restorable, the manifest cannot be read, the selection cannot be asked for, or any
-    other explicit selection matches nothing. A quit at the conflict prompt keeps the sources already
-    restored and ends normally.
+    other explicit selection matches nothing. Exits 1 as well after restoring from a narrowed newest
+    snapshot that lacks part of the selection, once the restores for the rest are printed. A quit at
+    the conflict prompt keeps the sources already restored and ends normally.
     """
     dest = destination_to_read(config, config_path)
 
@@ -2802,8 +2835,13 @@ def do_restore(config, config_path, request: RestoreRequest):
     print(f'\n{bold("safekeep:")} {verb} {bold(selection_count(restored))} to {cyan(request.to)}')
 
     # Only where the newest snapshot was taken for granted: a --from or the picker chose this one on purpose.
-    if narrowed_to and not request.from_date and (request.all or request.source or request.tag):
-        print_restores_of_the_rest(dest, snapshot_dir, manifest, request, config_path)
+    # A run that left part of the selection in older snapshots did part of what it was asked, so it
+    # exits 1 after naming the rest. A rehearsal reports the run it rehearses, so it exits 1 too.
+    taken_for_granted = narrowed_to and not request.from_date and (request.all or request.source or request.tag)
+    if taken_for_granted and print_restores_of_the_rest(dest, snapshot_dir, manifest, request, config_path):
+        part = 'would restore only part of' if request.dry_run else 'restored only part of'
+        print(f'{red("safekeep:")} {cyan(date)} was taken by a narrowed run, so this {part} the selection', file=sys.stderr)
+        sys.exit(1)
 
 
 @dataclass(frozen=True)
@@ -2820,7 +2858,10 @@ class OlderSources:
 
 
 def print_restores_of_the_rest(dest, snapshot_dir, manifest, request: RestoreRequest, config_path):
-    """The restores that bring back what a narrowed snapshot lacks of the selection, one per older snapshot."""
+    """The restores that bring back what a narrowed snapshot lacks of the selection, one per older snapshot.
+
+    Returns whether it printed any, which is whether an older snapshot holds part of the selection.
+    """
     offers = sources_held_before(dest, snapshot_dir, manifest, request)
     unrecorded = next((offer.unrecorded_from for offer in offers if offer.unrecorded_from), None)
     if unrecorded:
@@ -2850,6 +2891,7 @@ def print_restores_of_the_rest(dest, snapshot_dir, manifest, request: RestoreReq
                 'restored before, keeping the newer copy of each file:',
                 restore_command(rest, config_path, from_snapshot=offer.snapshot),
             )
+    return bool(offers)
 
 
 def sources_held_before(dest, snapshot_dir, manifest, request: RestoreRequest):

@@ -86,7 +86,7 @@ no `--all` to forget, and a narrowed run writes a snapshot holding only what it 
 that left a source out records its selection as `narrowed_to` in the manifest, because a short
 source list alone could also mean a source was dropped from the config. A restore from a narrowed
 newest snapshot ends by printing a restore for each selected source it lacks, from the newest
-snapshot holding it. A manifest without the key predates it and might be narrowed, so it is read as
+snapshot holding it, and exits 1. A manifest without the key predates it and might be narrowed, so it is read as
 full for display but never ends that walk.
 
 `--source` has one predicate, `source_selects`, for backup, restore, the check before either and

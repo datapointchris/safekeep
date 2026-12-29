@@ -598,7 +598,7 @@ def tags_show(
     """
     config_path, config, _ = loaded(ctx)
     if name is None:
-        index, _, _ = resolve_tag_index(config, config_path, from_date)
+        index, _, _, _ = resolve_tag_index(config, config_path, from_date)
         tags = ', '.join(sorted(index)) if index else f'none yet, so tag the sources with {safekeep_for(config_path)} config edit'
         ctx.fail(f'Missing NAME: which tag to show. Tags: {tags}')
     show_tag(config, config_path, name=name, from_date=from_date, as_json=as_json)
@@ -672,7 +672,7 @@ def restore(
 
     Without `--from` the restore reads the newest snapshot. Where a narrowed backup took that one,
     the restore brings back what it holds of the selection, then prints a restore for the rest from
-    the newest snapshot holding each source. On a terminal with nothing selected, it lists the snapshots to choose from
+    the newest snapshot holding each source, and exits 1. On a terminal with nothing selected, it lists the snapshots to choose from
     instead, then the sources in the one chosen. Files from under the home that took the snapshot
     land under this machine's home.
 
