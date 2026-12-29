@@ -1910,6 +1910,20 @@ def test_config_edit_reports_an_edit_that_broke_the_file(tmp_path, source_tree):
     assert result.returncode == 1
 
 
+def test_config_edit_interrupted_in_the_editor_reads_the_file_back_and_exits_130(tmp_path, source_tree):
+    """Ctrl-C reaches safekeep as well as the editor, and the read-back is still owed. The read-back
+    has no effect but its report, so the test looks for the path that report is built from."""
+    dest = tmp_path / 'dest'
+    config_path = write_config(tmp_path, dest, back_up_paths=paths(source_tree / 'notes'))
+    script = tmp_path / 'interrupted-editor.py'
+    script.write_text('import os\nimport signal\n\nos.kill(os.getppid(), signal.SIGINT)\n')
+    env = {key: value for key, value in os.environ.items() if key != 'VISUAL'}
+
+    result = run_safekeep('--config', str(config_path), 'config', 'edit', env={**env, 'EDITOR': f'{sys.executable} {script}'})
+    assert result.returncode == 130, result.stderr
+    assert str(config_path) in result.stdout
+
+
 def test_config_edit_with_no_editor_set_opens_vi(tmp_path, source_tree):
     """A blank $VISUAL counts as unset, and with no $EDITOR either the config opens in vi."""
     dest = tmp_path / 'dest'

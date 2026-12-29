@@ -89,7 +89,7 @@ A repo's ignored files are found by set subtraction: `git ls-files --others` (un
 
 `tags` must be a list, and a bare `tags = "wsl"` is fatal rather than coerced. Python reads a string as a sequence of characters, so that entry would come out tagged `w`, `s` and `l` — and the only symptom is `restore --tag wsl` selecting nothing from a snapshot whose config plainly carries the tag.
 
-`safekeep config edit` opens the resolved config in `$VISUAL`, else `$EDITOR`, else `vi`, and reads it back when the editor exits, reporting the warnings and parse errors the edit introduced. It resolves the path without loading it first, because a config that no longer loads is the main reason to open one — loading first would exit before the editor could fix anything. A terminal editor blocks until it closes; a GUI editor returns immediately and the check describes the file as it was, unless it is configured to wait (`EDITOR="code --wait"`).
+`safekeep config edit` opens the resolved config in `$VISUAL`, else `$EDITOR`, else `vi`, and reads it back when the editor exits, reporting the warnings and parse errors the edit introduced. It resolves the path without loading it first, because a config that no longer loads is the main reason to open one — loading first would exit before the editor could fix anything. A terminal editor blocks until it closes; a GUI editor returns immediately and the check describes the file as it was, unless it is configured to wait (`EDITOR="code --wait"`). Ctrl-C in a terminal editor ends the editor rather than safekeep, so the file is still read back, and the command then exits 130.
 
 ## Schema Changes
 

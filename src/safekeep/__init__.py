@@ -26,6 +26,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -3287,18 +3288,31 @@ def edit_config(config_path):
         print(f'{red("safekeep:")} editor not found: {yellow(parts[0])}', file=sys.stderr)
         sys.exit(1)
 
-    # The read-back still runs after a failed editor, because the file may hold edits it saved.
-    status = subprocess.run([binary, *parts[1:], str(config_path)], check=False).returncode
+    # Ctrl-C reaches the editor and this process alike. It is caught while the editor runs, so
+    # the editor quits on it and the read-back still runs, then the command exits 130. Caught
+    # rather than ignored, because an ignored signal stays ignored in the editor too.
+    interrupted: list[int] = []
+    previous = signal.signal(signal.SIGINT, lambda signum, _frame: interrupted.append(signum))
+    try:
+        # The read-back still runs after a failed editor, because the file may hold edits it saved.
+        status = subprocess.run([binary, *parts[1:], str(config_path)], check=False).returncode
+    finally:
+        signal.signal(signal.SIGINT, previous)
     if status != 0:
         print(f'{yellow("safekeep:")} editor {yellow(parts[0])} exited with status {status}', file=sys.stderr)
 
-    config, warnings = load_config(config_path)
-    entries = path_entries(config)
-    repos, _, _ = repo_entries(config)
-    summary = f'{plural(len(entries), "path")}, {plural(len(repos), "git repo")}'
-    print(f'{green("safekeep:")} {cyan(str(config_path))} — {summary}')
-    for warning in warnings:
-        print(f'  {yellow("config warning:")} {warning}')
+    try:
+        config, warnings = load_config(config_path)
+        entries = path_entries(config)
+        repos, _, _ = repo_entries(config)
+        summary = f'{plural(len(entries), "path")}, {plural(len(repos), "git repo")}'
+        print(f'{green("safekeep:")} {cyan(str(config_path))} — {summary}')
+        for warning in warnings:
+            print(f'  {yellow("config warning:")} {warning}')
+    finally:
+        # One status for an interrupt, whether the read-back passed or found the file broken.
+        if interrupted:
+            sys.exit(130)
 
 
 def defaulted_keys(config):
